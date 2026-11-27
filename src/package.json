@@ -1,0 +1,20 @@
+{
+  "version": "0.1.0",
+  "private": true,
+  "devDependencies": {
+    "@fitbit/sdk": "~7.1.0-pre.0",
+    "@fitbit/sdk-cli": "~1.8.0-pre.10",
+    "@fitbit/sdk-build-targets": "cmengler/fitbit-sdk-build-targets"
+  },
+  "fitbit": {
+    "appUUID": "4dbe2140-a82b-47f4-a3b5-bf7ce27e1905",
+    "appType": "clockface",
+    "appDisplayName": "Oneiro P0",
+    "iconFile": "resources/icon.png",
+    "wipeColor": "#101018",
+    "requestedPermissions": ["access_heart_rate", "run_background"],
+    "buildTargets": ["hera", "rhea"],
+    "i18n": { "en": { "name": "Oneiro P0" } }
+  },
+  "scripts": { "build": "fitbit-build", "debug": "fitbit" }
+}
