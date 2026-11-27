@@ -24,7 +24,8 @@ const LOG = "oneiro_p0.csv";
 const BATCH = 25;
 const WRITE_MS = TEST ? 10000 : 60000;
 
-const timeLbl = document.getElementById("time");
+const gSlots = [0,1,2,3,4].map(function(i){return document.getElementById("g"+i);});
+const ampmLbl = document.getElementById("ampm");
 const statusLbl = document.getElementById("status");
 const presetLbl = document.getElementById("preset");
 const rc = document.getElementById("rc");
@@ -125,11 +126,27 @@ presetTap.onclick = function () {
   vibration.start("bump");
 };
 
+function gWidth(ch){ return ch === ":" ? 26 : 48; }
+function renderTime(d){
+  var h = d.getHours(); var ap = h < 12 ? "AM" : "PM"; if (HOUR12) h = h % 12 || 12;
+  var str = (HOUR12 ? ("" + h) : pad(h)) + ":" + pad(d.getMinutes());
+  var total = 0, i; for (i = 0; i < str.length; i++) total += gWidth(str.charAt(i));
+  var x = Math.round((336 - total) / 2);
+  for (i = 0; i < 5; i++) {
+    var sl = gSlots[i];
+    if (i < str.length) {
+      var ch = str.charAt(i);
+      sl.href = ch === ":" ? "gcolon.png" : "g" + ch + ".png";
+      sl.x = x; sl.width = gWidth(ch); sl.style.display = "inline"; x += gWidth(ch);
+    } else { sl.style.display = "none"; }
+  }
+  ampmLbl.text = HOUR12 ? ap : "";
+}
+
 clock.granularity = "minutes";
 clock.ontick = function (evt) {
   var d = evt.date;
-  var _h = d.getHours(); if (HOUR12) _h = _h % 12 || 12;
-  timeLbl.text = (HOUR12 ? _h : pad(_h)) + ":" + pad(d.getMinutes());
+  renderTime(d);
   setMode(isNight(d) ? "night" : "day");
   if (mode === "day") {
     var mins = Math.max(0, Math.round((nextRcAt - Date.now()) / 60000));
