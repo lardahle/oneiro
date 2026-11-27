@@ -8,7 +8,7 @@ export const LAYOUT = {
     bl: { x: 16,  y: 200 },
     br: { x: 196, y: 200 }
   },
-  clockY: 135,   // top of the blackletter clock row
-  statusY: 100,  // "next RC" line
-  presetY: 235   // "Med" line
+  clockY: 117,   // top of the blackletter clock row
+  statusY: 90,  // "next RC" line
+  presetY: 231   // "Med" line
 };
