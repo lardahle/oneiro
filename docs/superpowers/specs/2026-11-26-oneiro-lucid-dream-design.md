@@ -65,6 +65,12 @@ Inspired by the commercial "Lucid Totem" face; this is an independent, from-scra
      compute cloud stages for that same night? If our face suppresses native sleep detection,
      we get features with no labels.
   4. Do sensor sampling + haptics keep working with the **screen off**, all night?
+- **No live phone/BLE data path (checked 2026-11-26).** Sense 2 does *not* broadcast standard
+  BLE heart rate (that's Charge 6 / Pixel Watch 2–5 / Fitbit Air only), and the SDK has no raw
+  BLE API — the only data-out hop is watch→companion→server, which needs a companion installed
+  via the phone relay (the same 403 wall that forced device-only). Not needed anyway: the night
+  cue detects + buzzes entirely on-watch; training uses the batch fs→console dump. So retrieval
+  stays plug-in-and-dump.
 - **Fallback if (B) can't be de-risked:** drop to approach **(A) timing/WBTB** — a configurable
   delayed cue. Still a working lucid tool (daytime reality-checks are unaffected), just without
   REM targeting. We decide at the Phase 0 gate, not after building.
@@ -92,7 +98,8 @@ Proven in cheap order, each a kill-switch for approach (B):
   the web API and confirm it returns **stage-level** data (REM/light/deep/wake), not classic.
   *Fail → no training labels; go to (A).*
 - **0c + 0d — one instrumented night (cue-free):** the face samples HR + accel ~1×/min, screen
-  off, appends compact rows (UTC epoch + device tz-offset, `hr`, motion magnitude) to its fs.
+  off, appends compact rows (UTC epoch + device tz-offset, `hr`, motion magnitude, battery level
+via the `power` API) to its fs — the battery column directly measures the overnight-drain risk.
   It fires only a few *early-night* (non-REM) test buzzes, timestamped and excluded from
   features, to confirm haptics work screen-off without confounding the REM data. Morning: plug
   in → it dumps rows over the console stream → desktop captures them. Then confirm (0c) Fitbit still computed cloud stages for that same night, and
@@ -141,6 +148,22 @@ Proven in cheap order, each a kill-switch for approach (B):
 - **Timestamp alignment:** on-watch log uses UTC epoch + captured device tz-offset; the desktop
   harness reconciles to Fitbit's stage-timestamp convention (local time) — a silent few-minute
   skew would smear REM labels, so this is nailed down, not left loose.
+
+## Feature set (inspired by Lucid Totem, the Apple Watch app)
+Lucid Totem is the design inspiration (independent build; our own code/aesthetic). Ideas to adopt:
+- **Heart-Rate Reality Check (quick win, no model needed):** fire a daytime reality-check when
+  HR rises a set margin above the running resting baseline. Shippable in Phase 2 independent of
+  the REM detector — a cheap, high-value feature that only needs HR + a threshold.
+- **Reality-check frequency presets:** Low / Medium / High / Hyper cadence for daytime prompts.
+- **Night "stop with a task":** the night cue is dismissed only by touch / movement / a tiny
+  math prompt, so it can't be swiped away while half-asleep.
+- **Research Mode == our Phase 0 logger:** a mode that records live HR, motion (magnitude/"norm"),
+  and battery for analysis — exactly the data-collection face we're already building.
+- **Automatic logs:** mode changes, reality checks, night cues, WBTB sessions, settings changes.
+- **Privacy stance to mirror:** clearly separate *live* vs *estimated* signals; keep biometric
+  data local (the repo gitignores it); any export is explicit opt-in.
+We can't do their iPhone companion (device-only sideload), but our desktop USB pipeline is the
+analogue for logs/research.
 
 ## Visual direction (wearer-chosen)
 Antique engraving / etching aesthetic — think Fuseli's *The Nightmare* and old

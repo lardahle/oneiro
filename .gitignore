@@ -2,3 +2,7 @@ node_modules/
 src/build/
 *.DS_Store
 src/node_modules
+
+# personal biometric data — never publish
+docs/reference/*.csv
+tools/.pending_auth.json
