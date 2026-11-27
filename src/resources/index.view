@@ -9,7 +9,7 @@
 
   <!-- normal face (engraving palette: dark ground, parchment ink) -->
   <g id="face">
-    <text id="time" x="50%" y="52%" text-anchor="middle" font-family="Seville-Bold" font-size="76" fill="#e8ddc5" pointer-events="none">--:--</text>
+    <text id="time" x="50%" y="52%" text-anchor="middle" font-family="UnifrakturCook" font-size="76" fill="#e8ddc5" pointer-events="none">--:--</text>
     <text id="status" x="50%" y="30%" text-anchor="middle" text-length="20" font-family="Seville-Book" font-size="22" fill="#9a917d" pointer-events="none">day</text>
     <text id="preset" x="50%" y="70%" text-anchor="middle" font-family="Seville-Book" font-size="24" fill="#c9a24a" pointer-events="none">Med</text>
   </g>

@@ -12,7 +12,8 @@ import { vibration } from "haptics";
 import { me as appbit } from "appbit";
 import * as fs from "fs";
 
-const TEST = true;                 // test: RC every 60s, writes every 10s
+const TEST = true;
+const HOUR12 = true;        // 12-hour clock (false = 24h)                 // test: RC every 60s, writes every 10s
 const NIGHT_START_HOUR = 23;
 const WAKE_HOUR = 9;
 const PRESETS = [["Low", 180], ["Med", 120], ["High", 60], ["Hyper", 30]];
@@ -127,7 +128,8 @@ presetTap.onclick = function () {
 clock.granularity = "minutes";
 clock.ontick = function (evt) {
   var d = evt.date;
-  timeLbl.text = pad(d.getHours()) + ":" + pad(d.getMinutes());
+  var _h = d.getHours(); if (HOUR12) _h = _h % 12 || 12;
+  timeLbl.text = (HOUR12 ? _h : pad(_h)) + ":" + pad(d.getMinutes());
   setMode(isNight(d) ? "night" : "day");
   if (mode === "day") {
     var mins = Math.max(0, Math.round((nextRcAt - Date.now()) / 60000));
