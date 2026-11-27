@@ -1,6 +1,28 @@
 <svg>
-  <rect x="0" y="0" width="100%" height="100%" fill="#101018" pointer-events="none" />
-  <text id="time" x="50%" y="42%" text-anchor="middle" font-family="System-Bold" font-size="72" fill="#e8e4d8" pointer-events="none">--:--</text>
-  <text id="status" x="50%" y="60%" text-anchor="middle" text-length="24" font-family="System-Regular" font-size="22" fill="#8a8a9a" pointer-events="none">init</text>
-  <rect id="tap" x="0" y="0" width="100%" height="100%" fill="black" opacity="0" pointer-events="fill" />
+  <rect x="0" y="0" width="100%" height="100%" fill="#14130f" pointer-events="none" />
+
+  <!-- normal face (engraving palette: dark ground, parchment ink) -->
+  <g id="face">
+    <text id="time" x="50%" y="40%" text-anchor="middle" font-family="System-Bold" font-size="76" fill="#e8ddc5" pointer-events="none">--:--</text>
+    <text id="status" x="50%" y="58%" text-anchor="middle" font-family="System-Regular" font-size="22" fill="#9a917d" pointer-events="none">day</text>
+    <text id="preset" x="50%" y="86%" text-anchor="middle" font-family="System-Regular" font-size="24" fill="#c9a24a" pointer-events="none">Med</text>
+  </g>
+
+  <!-- small tap zone (bottom) to cycle the cadence preset -->
+  <rect id="presetTap" x="22%" y="74%" width="56%" height="26%" fill="black" opacity="0" pointer-events="fill" />
+
+  <!-- reality-check overlay -->
+  <g id="rc" display="none">
+    <rect x="0" y="0" width="100%" height="100%" fill="#0a0806" pointer-events="none" />
+    <text x="50%" y="26%" text-anchor="middle" font-family="System-Bold" font-size="28" fill="#c9a24a" pointer-events="none">REALITY  CHECK</text>
+    <text id="rcText" x="50%" y="50%" text-anchor="middle" font-family="System-Regular" font-size="27" fill="#e8ddc5" text-length="44" pointer-events="none">...</text>
+    <text x="50%" y="80%" text-anchor="middle" font-family="System-Regular" font-size="22" fill="#9a917d" pointer-events="none">— tap —</text>
+    <rect id="rcDismiss" x="0" y="0" width="100%" height="100%" fill="black" opacity="0" pointer-events="fill" />
+  </g>
+
+  <!-- always-on display: minimal dim clock, mostly black for power/burn-in -->
+  <g id="aod" display="none">
+    <rect x="0" y="0" width="100%" height="100%" fill="black" pointer-events="none" />
+    <text id="aodTime" x="50%" y="52%" text-anchor="middle" font-family="System-Regular" font-size="60" fill="#6b6b6b" pointer-events="none">--:--</text>
+  </g>
 </svg>

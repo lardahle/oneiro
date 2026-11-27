@@ -6,3 +6,4 @@ src/node_modules
 # personal biometric data — never publish
 docs/reference/*.csv
 tools/.pending_auth.json
+docs/reference/mood/
