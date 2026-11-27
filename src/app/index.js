@@ -24,8 +24,9 @@ const LOG = "oneiro_p0.csv";
 const BATCH = 25;
 const WRITE_MS = TEST ? 10000 : 60000;
 
-const gSlots = [0,1,2,3,4].map(function(i){return document.getElementById("g"+i);});
-const ampmLbl = document.getElementById("ampm");
+var imgH10=document.getElementById("imgH10"), imgH1=document.getElementById("imgH1"),
+    imgColon=document.getElementById("imgColon"), imgM10=document.getElementById("imgM10"),
+    imgM1=document.getElementById("imgM1"), imgAmpm=document.getElementById("imgAmpm");
 const statusLbl = document.getElementById("status");
 const presetLbl = document.getElementById("preset");
 const rc = document.getElementById("rc");
@@ -128,19 +129,21 @@ presetTap.onclick = function () {
 
 function renderTime(d){
   try {
-    var h = d.getHours(); var ap = h < 12 ? "AM" : "PM"; if (HOUR12) h = h % 12 || 12;
-    var str = (HOUR12 ? ("" + h) : pad(h)) + ":" + pad(d.getMinutes());
-    var n = str.length, x = Math.round((336 - n * 48) / 2), i;
-    for (i = 0; i < 5; i++) {
-      var sl = gSlots[i];
-      if (i < n) {
-        var ch = str.charAt(i);
-        sl.href = ch === ":" ? "gcolon.png" : "g" + ch + ".png";
-        sl.x = x; sl.style.display = "inline"; x += 48;
-      } else { sl.style.display = "none"; }
-    }
-    ampmLbl.text = HOUR12 ? ap : "";
-  } catch (e) { console.log("renderTime err: " + e.message); }
+    var H=d.getHours(); var ap=H<12?"am":"pm"; if(HOUR12) H=H%12||12;
+    var ms=pad(d.getMinutes()); var hs=HOUR12?(""+H):pad(H);
+    var seq=[];
+    if(hs.length===2) seq.push([imgH10,32,"g"+hs.charAt(0)+".png"]); else imgH10.style.display="none";
+    seq.push([imgH1,32,"g"+hs.charAt(hs.length-1)+".png"]);
+    seq.push([imgColon,18,"gcolon.png"]);
+    seq.push([imgM10,32,"g"+ms.charAt(0)+".png"]);
+    seq.push([imgM1,32,"g"+ms.charAt(1)+".png"]);
+    var GAP=10, AW=46, i, total=GAP+AW;
+    for(i=0;i<seq.length;i++) total+=seq[i][1];
+    var x=Math.round((336-total)/2);
+    for(i=0;i<seq.length;i++){ var e=seq[i]; e[0].href=e[2]; e[0].x=x; e[0].style.display="inline"; x+=e[1]; }
+    x+=GAP;
+    imgAmpm.href = ap==="am"?"gam.png":"gpm.png"; imgAmpm.x=x; imgAmpm.style.display = HOUR12?"inline":"none";
+  } catch(e){ console.log("rt err: "+e.message); }
 }
 
 clock.granularity = "minutes";
