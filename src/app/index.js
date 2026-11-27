@@ -11,6 +11,7 @@ import { battery } from "power";
 import { vibration } from "haptics";
 import { me as appbit } from "appbit";
 import * as fs from "fs";
+import { LAYOUT } from "./layout";
 
 const TEST = true;
 const HOUR12 = true;        // 12-hour clock (false = 24h)                 // test: RC every 60s, writes every 10s
@@ -27,6 +28,15 @@ const WRITE_MS = TEST ? 10000 : 60000;
 var imgH10=document.getElementById("imgH10"), imgH1=document.getElementById("imgH1"),
     imgColon=document.getElementById("imgColon"), imgM10=document.getElementById("imgM10"),
     imgM1=document.getElementById("imgM1"), imgAmpm=document.getElementById("imgAmpm");
+function applyLayout(){
+  try{
+    var w=LAYOUT.wings;
+    [["wingTL",w.tl],["wingTR",w.tr],["wingBL",w.bl],["wingBR",w.br]].forEach(function(p){
+      var e=document.getElementById(p[0]); if(e){ e.x=p[1].x; e.y=p[1].y; }
+    });
+    statusLbl.y=LAYOUT.statusY; presetLbl.y=LAYOUT.presetY;
+  }catch(e){ console.log("layout err: "+e.message); }
+}
 const statusLbl = document.getElementById("status");
 const presetLbl = document.getElementById("preset");
 const rc = document.getElementById("rc");
@@ -140,9 +150,9 @@ function renderTime(d){
     var GAP=10, AW=46, i, total=GAP+AW;
     for(i=0;i<seq.length;i++) total+=seq[i][1];
     var x=Math.round((336-total)/2);
-    for(i=0;i<seq.length;i++){ var e=seq[i]; e[0].href=e[2]; e[0].x=x; e[0].style.display="inline"; x+=e[1]; }
+    for(i=0;i<seq.length;i++){ var e=seq[i]; e[0].href=e[2]; e[0].x=x; e[0].y=LAYOUT.clockY; e[0].style.display="inline"; x+=e[1]; }
     x+=GAP;
-    imgAmpm.href = ap==="am"?"gam.png":"gpm.png"; imgAmpm.x=x; imgAmpm.style.display = HOUR12?"inline":"none";
+    imgAmpm.href = ap==="am"?"gam.png":"gpm.png"; imgAmpm.x=x; imgAmpm.y=LAYOUT.clockY; imgAmpm.style.display = HOUR12?"inline":"none";
   } catch(e){ console.log("rt err: "+e.message); }
 }
 
@@ -162,5 +172,6 @@ clock.ontick = function (evt) {
   }
 };
 
+applyLayout();
 if (rows.length > 0) dump("launch");
 console.log("Oneiro unified start. TEST=" + TEST + " restored=" + rows.length);

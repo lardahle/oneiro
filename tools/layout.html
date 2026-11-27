@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Oneiro layout util</title>
+<style>
+  body { background:#2a2a2a; color:#ddd; font-family:system-ui,sans-serif; display:flex; gap:24px; padding:20px; }
+  #stage { width:336px; height:336px; background:#14130f; border-radius:66px; position:relative; overflow:hidden; flex:none; box-shadow:0 0 0 1px #000; }
+  .drag { position:absolute; cursor:move; user-select:none; -webkit-user-drag:none; }
+  .lbl { color:#9a917d; font:22px Georgia,serif; white-space:nowrap; transform:translateX(-50%); }
+  #preset { color:#c9a24a; }
+  #clock { display:flex; align-items:center; transform:translateX(-50%); }
+  #clock img { height:86px; pointer-events:none; }
+  .w { pointer-events:auto; }
+  #out { white-space:pre; background:#111; padding:12px; border-radius:6px; font-family:monospace; font-size:12px; max-width:360px; }
+  button { margin-top:10px; padding:8px 14px; cursor:pointer; }
+  h3 { margin:0 0 6px; } p { max-width:360px; color:#aaa; font-size:13px; }
+</style>
+</head>
+<body>
+  <div id="stage"></div>
+  <div>
+    <h3>Oneiro layout util</h3>
+    <p>Drag the <b>wings</b> (x + y) and the <b>clock</b> / <b>labels</b> (vertical).
+       Then copy the config into <code>src/app/layout.js</code> and rebuild.
+       Open this file directly in a browser (it loads the real assets from <code>../src/resources/</code>).</p>
+    <div id="out"></div>
+    <button onclick="copyOut()">Copy LAYOUT</button>
+    <button onclick="reset()">Reset</button>
+  </div>
+<script>
+const A = '../src/resources/';
+const DEF = {wings:{tl:{x:16,y:16},tr:{x:196,y:16},bl:{x:16,y:200},br:{x:196,y:200}}, clockY:135, statusY:100, presetY:235};
+let L = JSON.parse(JSON.stringify(DEF));
+const stage = document.getElementById('stage');
+
+function build() {
+  stage.innerHTML = '';
+  const W = {};
+  for (const k of ['tl','tr','bl','br']) {
+    const i = document.createElement('img');
+    i.src = A + 'wing_' + k + '.png'; i.className = 'drag w'; i.dataset.k = k;
+    i.style.left = L.wings[k].x + 'px'; i.style.top = L.wings[k].y + 'px';
+    stage.appendChild(i); W[k] = i;
+  }
+  const clock = document.createElement('div');
+  clock.id = 'clock'; clock.className = 'drag';
+  ['g3','gcolon','g3','g7','gpm'].forEach(g => { const i = document.createElement('img'); i.src = A + g + '.png'; clock.appendChild(i); });
+  clock.style.left = '168px'; clock.style.top = L.clockY + 'px'; stage.appendChild(clock);
+  mkLabel('status', 'next RC 2m', L.statusY);
+  mkLabel('preset', 'Med', L.presetY);
+  render();
+}
+function mkLabel(id, txt, y) {
+  const d = document.createElement('div'); d.id = id; d.className = 'drag lbl';
+  d.textContent = txt; d.style.left = '168px'; d.style.top = y + 'px'; stage.appendChild(d);
+}
+let drag = null, ox = 0, oy = 0;
+stage.addEventListener('pointerdown', e => {
+  const t = e.target.closest('.drag'); if (!t) return;
+  drag = t; ox = e.clientX - t.offsetLeft; oy = e.clientY - t.offsetTop;
+  try { t.setPointerCapture(e.pointerId); } catch (_) {}
+});
+stage.addEventListener('pointermove', e => {
+  if (!drag) return;
+  let x = Math.round(e.clientX - ox), y = Math.round(e.clientY - oy);
+  if (drag.classList.contains('w')) { drag.style.left = x + 'px'; drag.style.top = y + 'px'; L.wings[drag.dataset.k] = {x, y}; }
+  else { drag.style.top = y + 'px'; if (drag.id==='clock') L.clockY=y; if (drag.id==='status') L.statusY=y; if (drag.id==='preset') L.presetY=y; }
+  render();
+});
+stage.addEventListener('pointerup', () => drag = null);
+function render() { document.getElementById('out').textContent = 'export const LAYOUT = ' + JSON.stringify(L, null, 2) + ';'; }
+function copyOut() { navigator.clipboard.writeText(document.getElementById('out').textContent); }
+function reset() { L = JSON.parse(JSON.stringify(DEF)); build(); }
+build();
+</script>
+</body>
+</html>
