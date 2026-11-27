@@ -119,6 +119,7 @@ rcDismiss.onclick = dismissRC;
 presetTap.onclick = function () {
   if (mode === "night") { dump("tap"); return; }
   presetIdx = (presetIdx + 1) % PRESETS.length;
+  presetLbl.text = PRESETS[presetIdx][0];
   nextRcAt = Date.now() + intervalMs();
   vibration.start("bump");
 };
