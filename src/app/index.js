@@ -126,21 +126,21 @@ presetTap.onclick = function () {
   vibration.start("bump");
 };
 
-function gWidth(ch){ return ch === ":" ? 26 : 48; }
 function renderTime(d){
-  var h = d.getHours(); var ap = h < 12 ? "AM" : "PM"; if (HOUR12) h = h % 12 || 12;
-  var str = (HOUR12 ? ("" + h) : pad(h)) + ":" + pad(d.getMinutes());
-  var total = 0, i; for (i = 0; i < str.length; i++) total += gWidth(str.charAt(i));
-  var x = Math.round((336 - total) / 2);
-  for (i = 0; i < 5; i++) {
-    var sl = gSlots[i];
-    if (i < str.length) {
-      var ch = str.charAt(i);
-      sl.href = ch === ":" ? "gcolon.png" : "g" + ch + ".png";
-      sl.x = x; sl.width = gWidth(ch); sl.style.display = "inline"; x += gWidth(ch);
-    } else { sl.style.display = "none"; }
-  }
-  ampmLbl.text = HOUR12 ? ap : "";
+  try {
+    var h = d.getHours(); var ap = h < 12 ? "AM" : "PM"; if (HOUR12) h = h % 12 || 12;
+    var str = (HOUR12 ? ("" + h) : pad(h)) + ":" + pad(d.getMinutes());
+    var n = str.length, x = Math.round((336 - n * 48) / 2), i;
+    for (i = 0; i < 5; i++) {
+      var sl = gSlots[i];
+      if (i < n) {
+        var ch = str.charAt(i);
+        sl.href = ch === ":" ? "gcolon.png" : "g" + ch + ".png";
+        sl.x = x; sl.style.display = "inline"; x += 48;
+      } else { sl.style.display = "none"; }
+    }
+    ampmLbl.text = HOUR12 ? ap : "";
+  } catch (e) { console.log("renderTime err: " + e.message); }
 }
 
 clock.granularity = "minutes";
