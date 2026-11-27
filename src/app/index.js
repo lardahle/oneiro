@@ -38,7 +38,7 @@ function pad(n) { return n < 10 ? "0" + n : "" + n; }
 
 /* DAY: reality-checks */
 let presetIdx = 1, rcIdx = 0, rcShowing = false, rcCount = 0;
-function intervalMs() { return (TEST ? 60 : PRESETS[presetIdx][1] * 60) * 1000; }
+function intervalMs() { return PRESETS[presetIdx][1] * (TEST ? 1000 : 60000); }
 let nextRcAt = Date.now() + intervalMs();
 function showRC(reason) {
   if (rcShowing) return;
@@ -123,7 +123,7 @@ presetTap.onclick = function () {
   vibration.start("bump");
 };
 
-clock.granularity = TEST ? "seconds" : "minutes";
+clock.granularity = "minutes";
 clock.ontick = function (evt) {
   var d = evt.date;
   timeLbl.text = pad(d.getHours()) + ":" + pad(d.getMinutes());
