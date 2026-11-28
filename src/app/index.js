@@ -41,13 +41,22 @@ function applyLayout(){
 }
 const statusLbl = document.getElementById("status");
 const presetLbl = document.getElementById("preset");
+const grpFace = document.getElementById("face");
+const grpAod = document.getElementById("aod");
+const aodTime = document.getElementById("aodTime");
 const rc = document.getElementById("rc");
 const rcText = document.getElementById("rcText");
 const presetTap = document.getElementById("presetTap");
 const rcDismiss = document.getElementById("rcDismiss");
 
 let mode = null;
+let forceNight = false;             // manual "bedtime" override (tap-and-hold)
+let releaseAt = 0;                  // absolute ms to auto-release the override (next WAKE_HOUR:00)
+const HOLD_MS = 1500;               // press this long to toggle night mode
+const STATE = "oneiro_state.txt";   // persist override across a face restart
 function isNight(d) { var h = d.getHours(); return (h >= NIGHT_START_HOUR) || (h < WAKE_HOUR); }
+function nextWake() { var w = new Date(); w.setHours(WAKE_HOUR, 0, 0, 0); if (w.getTime() <= Date.now()) w.setTime(w.getTime() + 86400000); return w.getTime(); }
+function saveState() { try { fs.writeFileSync(STATE, (forceNight ? releaseAt : 0) + "", "utf-8"); } catch (e) {} }
 function median(a) { if (!a.length) return 0; a.sort(function (x, y) { return x - y; }); return a[Math.floor(a.length / 2)]; }
 function pad(n) { return n < 10 ? "0" + n : "" + n; }
 
@@ -76,7 +85,13 @@ try {
   if (fs.existsSync(LOG)) {
     var prev = fs.readFileSync(LOG, "utf-8").split("\n").filter(function (l) { return l.length > 0; });
     var firstTs = prev.length ? parseInt(prev[0].split(",")[0], 10) : 0;
-    rows = (firstTs && (Date.now() - firstTs) < 3 * 3600 * 1000) ? prev : [];
+    rows = (firstTs && (Date.now() - firstTs) < 14 * 3600 * 1000) ? prev : [];  // keep a full night's rows across a restart
+  }
+} catch (e) {}
+try {  // restore a manual bedtime override that was still active before a restart
+  if (fs.existsSync(STATE)) {
+    var ra = parseInt(fs.readFileSync(STATE, "utf-8"), 10);
+    if (ra && Date.now() < ra) { forceNight = true; releaseAt = ra; }
   }
 } catch (e) {}
 function flush() { try { fs.writeFileSync(LOG, rows.join("\n"), "utf-8"); } catch (e) {} }
@@ -132,15 +147,43 @@ function setMode(m) {
   console.log("mode -> " + m);
 }
 rcDismiss.onclick = dismissRC;
+function applyMode() { setMode((forceNight || isNight(new Date())) ? "night" : "day"); }
+function toggleNight() {
+  forceNight = !forceNight;
+  releaseAt = forceNight ? nextWake() : 0;
+  saveState();
+  vibration.start(forceNight ? "confirmation" : "nudge");  // long buzz in, short out
+  console.log("manual night -> " + forceNight + " releaseAt=" + releaseAt);
+  applyMode();                                             // switch mode now, don't wait for next minute
+  renderTime(new Date());                                  // swap chrome + redraw now
+}
+// Hold (~1.5s) toggles night mode: the timer fires while the finger is still
+// down so the buzz tells you to let go. A short tap keeps its old action.
+let holdTimer = 0, holdFired = false;
+presetTap.onmousedown = function () {
+  holdFired = false;
+  holdTimer = setTimeout(function () { holdFired = true; toggleNight(); }, HOLD_MS);
+};
+presetTap.onmouseup = function () { if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; } };
 presetTap.onclick = function () {
+  if (holdFired) { holdFired = false; return; }            // this click ended a hold
   if (mode === "night") { dump("tap"); return; }
   if (rcShowing) { dismissRC(); return; }
   showRC("tap");
 };
 
+var WINGS=["wingTL","wingTR","wingBL","wingBR"];
+function setChrome(night){
+  for(var i=0;i<WINGS.length;i++){ var e=document.getElementById(WINGS[i]); if(e) e.style.display=night?"none":"inline"; }
+  grpFace.style.display = night?"none":"inline";
+  grpAod.style.display  = night?"inline":"none";
+}
 function renderTime(d){
   try {
     var H=d.getHours(); var ap=H<12?"am":"pm"; if(HOUR12) H=H%12||12;
+    var night = forceNight || isNight(d);
+    setChrome(night);
+    if(night){ aodTime.text = (HOUR12?H:pad(H))+":"+pad(d.getMinutes())+(HOUR12?(" "+ap):""); return; }
     var ms=pad(d.getMinutes()); var hs=HOUR12?(""+H):pad(H);
     var seq=[];
     if(hs.length===2) seq.push([imgH10,40,"g"+hs.charAt(0)+".png"]); else imgH10.style.display="none";
@@ -166,8 +209,9 @@ try {
 clock.granularity = "minutes";
 clock.ontick = function (evt) {
   var d = evt.date;
+  if (forceNight && Date.now() >= releaseAt) { forceNight = false; saveState(); }  // absolute wake deadline
   renderTime(d);
-  setMode(isNight(d) ? "night" : "day");
+  setMode((forceNight || isNight(d)) ? "night" : "day");
   if (mode === "day") {
     var mins = Math.max(0, Math.round((nextRcAt - Date.now()) / 60000));
     statusLbl.text = rcShowing ? "- reality check -" : ("next RC " + (mins >= 1 ? mins + "m" : "<1m"));
