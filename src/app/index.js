@@ -11,6 +11,7 @@ import { battery } from "power";
 import { vibration } from "haptics";
 import { me as appbit } from "appbit";
 import * as fs from "fs";
+import { display } from "display";
 import { LAYOUT } from "./layout";
 
 const TEST = false;
@@ -52,7 +53,7 @@ function pad(n) { return n < 10 ? "0" + n : "" + n; }
 
 /* DAY: reality-checks */
 let rcLast = -1, rcShowing = false, rcCount = 0;
-function intervalMs() { return PRESETS[presetIdx][1] * (TEST ? 1000 : 60000); }
+function intervalMs() { return RC_INTERVAL_MIN * 60000; }
 let nextRcAt = Date.now() + intervalMs();
 function showRC(reason) {
   if (rcShowing) return;
@@ -155,6 +156,12 @@ function renderTime(d){
     imgAmpm.href = ap==="am"?"gam.png":"gpm.png"; imgAmpm.x=x; imgAmpm.y=LAYOUT.clockY; imgAmpm.style.display = HOUR12?"inline":"none";
   } catch(e){ console.log("rt err: "+e.message); }
 }
+
+try {
+  display.addEventListener("change", function () {
+    if (display.on && mode === "day" && !rcShowing && Date.now() >= nextRcAt) showRC("wake");
+  });
+} catch (e) { console.log("display err: " + e.message); }
 
 clock.granularity = "minutes";
 clock.ontick = function (evt) {
