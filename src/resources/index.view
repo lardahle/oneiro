@@ -20,7 +20,7 @@
   </g>
 
   <!-- small tap zone (bottom) to cycle the cadence preset -->
-  <rect id="presetTap" x="22%" y="74%" width="56%" height="26%" fill="black" opacity="0" pointer-events="fill" />
+  <rect id="presetTap" x="0" y="0" width="100%" height="100%" fill="black" opacity="0" pointer-events="fill" />
 
   <!-- reality-check overlay -->
   <g id="rc" display="none">

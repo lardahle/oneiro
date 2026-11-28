@@ -13,14 +13,16 @@ import { me as appbit } from "appbit";
 import * as fs from "fs";
 import { LAYOUT } from "./layout";
 
-const TEST = true;
+const TEST = false;
 const HOUR12 = true;        // 12-hour clock (false = 24h)                 // test: RC every 60s, writes every 10s
 const NIGHT_START_HOUR = 23;
 const WAKE_HOUR = 9;
-const PRESETS = [["Low", 180], ["Med", 120], ["High", 60], ["Hyper", 30]];
+const RC_INTERVAL_MIN = 45;  // ~lit. 10/day; tap the face for an RC on demand
 const RCS = ["Pinch your nose", "Count fingers", "Read text twice", "Check time 2x",
              "Finger thru palm?", "Mirror check", "Flip a switch", "Jump - float?",
-             "How'd I get here?", "Look at hands"];
+             "How'd I get here?", "Look at hands", "Breathe, mouth shut", "Read a sign 2x",
+             "Is this a dream?", "Recall last hour", "Look away & back", "Spin around",
+             "Stretch a finger", "Push palm to palm", "Toggle a light", "Where am I?"];
 const LOG = "oneiro_p0.csv";
 const BATCH = 25;
 const WRITE_MS = TEST ? 10000 : 60000;
@@ -49,21 +51,22 @@ function median(a) { if (!a.length) return 0; a.sort(function (x, y) { return x 
 function pad(n) { return n < 10 ? "0" + n : "" + n; }
 
 /* DAY: reality-checks */
-let presetIdx = 1, rcIdx = 0, rcShowing = false, rcCount = 0;
+let rcLast = -1, rcShowing = false, rcCount = 0;
 function intervalMs() { return PRESETS[presetIdx][1] * (TEST ? 1000 : 60000); }
 let nextRcAt = Date.now() + intervalMs();
 function showRC(reason) {
   if (rcShowing) return;
   rcShowing = true;
-  rcIdx = (rcIdx + 1) % RCS.length;
-  rcText.text = RCS[rcIdx];
+  var i = Math.floor(Math.random() * RCS.length);
+  if (i === rcLast) i = (i + 1) % RCS.length;
+  rcLast = i;
+  rcText.text = RCS[i];
   rc.style.display = "inline";
   vibration.start("nudge");
   rcCount++;
-  nextRcAt = Date.now() + intervalMs();
-  console.log("RC (" + reason + "): " + RCS[rcIdx]);
+  console.log("RC (" + reason + "): " + RCS[i]);
 }
-function dismissRC() { if (rcShowing) { rcShowing = false; rc.style.display = "none"; } }
+function dismissRC() { if (rcShowing) { rcShowing = false; rc.style.display = "none"; nextRcAt = Date.now() + intervalMs(); } }
 
 /* NIGHT: batch logger */
 let rows = [], samples = 0, lastHr = 0, lastHrN = 0, accMotionPeak = 0, lastWriteMs = 0;
@@ -130,10 +133,8 @@ function setMode(m) {
 rcDismiss.onclick = dismissRC;
 presetTap.onclick = function () {
   if (mode === "night") { dump("tap"); return; }
-  presetIdx = (presetIdx + 1) % PRESETS.length;
-  presetLbl.text = PRESETS[presetIdx][0];
-  nextRcAt = Date.now() + intervalMs();
-  vibration.start("bump");
+  if (rcShowing) { dismissRC(); return; }
+  showRC("tap");
 };
 
 function renderTime(d){
@@ -162,8 +163,8 @@ clock.ontick = function (evt) {
   setMode(isNight(d) ? "night" : "day");
   if (mode === "day") {
     var mins = Math.max(0, Math.round((nextRcAt - Date.now()) / 60000));
-    statusLbl.text = "next RC " + (mins >= 1 ? mins + "m" : "<1m");
-    presetLbl.text = PRESETS[presetIdx][0];
+    statusLbl.text = rcShowing ? "- reality check -" : ("next RC " + (mins >= 1 ? mins + "m" : "<1m"));
+    presetLbl.text = "\u21BB " + rcCount;
     if (!rcShowing && Date.now() >= nextRcAt) showRC("timed");
   } else {
     statusLbl.text = "logging hr" + lastHr;
