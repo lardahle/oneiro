@@ -7,3 +7,4 @@ src/node_modules
 docs/reference/*.csv
 tools/.pending_auth.json
 docs/reference/mood/
+tools/.fitbit_token.json

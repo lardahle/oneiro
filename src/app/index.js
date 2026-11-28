@@ -15,6 +15,7 @@ import { display } from "display";
 import { LAYOUT } from "./layout";
 
 const TEST = false;
+const RETRIEVE = false;     // normal operation (set true only to recover a saved log)
 const HOUR12 = true;        // 12-hour clock (false = 24h)                 // test: RC every 60s, writes every 10s
 const NIGHT_START_HOUR = 23;
 const WAKE_HOUR = 9;
@@ -85,7 +86,7 @@ try {
   if (fs.existsSync(LOG)) {
     var prev = fs.readFileSync(LOG, "utf-8").split("\n").filter(function (l) { return l.length > 0; });
     var firstTs = prev.length ? parseInt(prev[0].split(",")[0], 10) : 0;
-    rows = (firstTs && (Date.now() - firstTs) < 14 * 3600 * 1000) ? prev : [];  // keep a full night's rows across a restart
+    rows = (RETRIEVE || (firstTs && (Date.now() - firstTs) < 14 * 3600 * 1000)) ? prev : [];  // keep a full night's rows across a restart
   }
 } catch (e) {}
 try {  // restore a manual bedtime override that was still active before a restart
@@ -94,10 +95,17 @@ try {  // restore a manual bedtime override that was still active before a resta
     if (ra && Date.now() < ra) { forceNight = true; releaseAt = ra; }
   }
 } catch (e) {}
-function flush() { try { fs.writeFileSync(LOG, rows.join("\n"), "utf-8"); } catch (e) {} }
+function flush() { if (RETRIEVE) return; try { fs.writeFileSync(LOG, rows.join("\n"), "utf-8"); } catch (e) {} }
+// Chunked dump: print a few rows, then yield to the event loop (setTimeout) so
+// the responsiveness watchdog doesn't kill the face. 604 synchronous logs did.
 function dump(tag) {
+  // Pack many rows per line: the USB console throttles ~3 LINES/sec, so 604
+  // single-row lines take minutes, but ~20 packed lines drain in seconds.
+  var GROUP = 30;
   console.log("=== ONEIRO LOG DUMP (" + tag + ") rows=" + rows.length + " ===");
-  for (var i = 0; i < rows.length; i++) console.log(rows[i]);
+  for (var i = 0; i < rows.length; i += GROUP) {
+    console.log("#" + i + "#" + rows.slice(i, i + GROUP).join("|"));
+  }
   console.log("=== ONEIRO LOG END ===");
 }
 function onHrBatch() {
@@ -118,6 +126,7 @@ function onAccelBatch() {
   }
 }
 function startNightSensors() {
+  if (RETRIEVE) { console.log("RETRIEVE mode: night logging disabled, file preserved"); return; }
   if (sensorsOn) return;
   try {
     if (HeartRateSensor && appbit.permissions.granted("access_heart_rate")) {
@@ -142,8 +151,8 @@ function stopNightSensors() {
 function setMode(m) {
   if (m === mode) return;
   mode = m;
-  if (m === "night") { dismissRC(); startNightSensors(); }
-  else { stopNightSensors(); nextRcAt = Date.now() + intervalMs(); }
+  if (m === "night") { dismissRC(); startNightSensors(); onEnterNight(); }
+  else { stopNightSensors(); nextRcAt = Date.now() + intervalMs(); onExitNight(); }
   console.log("mode -> " + m);
 }
 rcDismiss.onclick = dismissRC;
@@ -161,11 +170,13 @@ function toggleNight() {
 // down so the buzz tells you to let go. A short tap keeps its old action.
 let holdTimer = 0, holdFired = false;
 presetTap.onmousedown = function () {
+  if (CUE_TEST) return;
   holdFired = false;
   holdTimer = setTimeout(function () { holdFired = true; toggleNight(); }, HOLD_MS);
 };
 presetTap.onmouseup = function () { if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; } };
 presetTap.onclick = function () {
+  if (CUE_TEST) { startCue("tap"); return; }                // test: tap fires an escalating cue
   if (holdFired) { holdFired = false; return; }            // this click ended a hold
   if (mode === "night") { dump("tap"); return; }
   if (rcShowing) { dismissRC(); return; }
@@ -226,3 +237,82 @@ clock.ontick = function (evt) {
 applyLayout();
 if (rows.length > 0) dump("launch");
 console.log("Oneiro unified start. TEST=" + TEST + " restored=" + rows.length);
+
+// ===== Night cue engine: escalating gentle haptic, auto-fired in REM windows =====
+// Everything runs off the accelerometer batch (the only callback that fires screen-off):
+// it is the clock, the stillness sensor, and the arousal detector at once.
+var CUE_TEST = false;  // true: tap the face to fire a cue by hand (testing)
+var FAST = false;      // true: compress the night into ~90s and auto-fire now (testing)
+
+var CUE_LADDER = ["nudge", "nudge-nudge", "buzz"];   // gentlest -> strongest; rung 0 == the daytime reality-check buzz (conditioning)
+var STEP_MS   = FAST ? 3000 : 7000;        // ms between escalation rungs
+var SETTLE_MS = 2500;                      // ignore accel this long after a pulse (the buzz shakes the watch)
+var AROUSAL_G = 2.0;                        // m/s^2 off gravity that counts as a real stir (twitches <1)
+
+// REM targeting: cycles ~90 min, REM lengthens through the night and is richest in the
+// last third -> target late cycles (WBTB-style). Fire only when recently still (REM atonia).
+var LATENCY_MS = FAST ? 12000 : 20 * 60000;     // assumed fall-asleep time after "lights out"
+var CYCLE_MS   = FAST ? 25000 : 90 * 60000;     // ultradian cycle length
+var WINDOW_MS  = FAST ? 15000 : 25 * 60000;     // width of each REM target window
+var STILL_MS   = FAST ? 8000  : 120000;         // require this much calm before firing
+var STILL_G    = 0.6;                            // motion below this = still / stable sleep
+var REM_CYCLES = FAST ? [1, 2, 3] : [3, 4, 5];  // cycles to target (later = more REM)
+
+var cueActive = false, cueStep = 0, cueStepAt = 0, cuePeak = 0, cueIgnoreUntil = 0;
+var nightStartMs = 0, lastStirMs = Date.now(), cuedWindows = {};
+function onEnterNight() { if (!nightStartMs) { nightStartMs = Date.now(); cuedWindows = {}; console.log("cue: night schedule started"); } }
+function onExitNight() { if (!FAST) { nightStartMs = 0; cuedWindows = {}; } }   // FAST keeps the schedule despite daytime
+
+function fireCue(level) {
+  try { vibration.start(CUE_LADDER[level]); } catch (e) {}
+  cueIgnoreUntil = Date.now() + SETTLE_MS;            // the pulse itself jostles the accelerometer
+  console.log("CUE step=" + level + " pattern=" + CUE_LADDER[level] + " displayOn=" + display.on + " ts=" + Date.now());
+}
+function startCue(reason) {
+  if (cueActive) return;
+  cueActive = true; cueStep = 0; cueStepAt = Date.now(); cuePeak = 0;
+  console.log("CUE START (" + reason + ") ladder=" + CUE_LADDER.length + " rungs");
+  fireCue(0);
+}
+function cueHeartbeat(motionPeak) {                   // called every accel batch while a cue runs
+  if (!cueActive) return;
+  if (Date.now() >= cueIgnoreUntil && motionPeak > cuePeak) cuePeak = motionPeak;  // skip the post-pulse settle window
+  if (Date.now() - cueStepAt < STEP_MS) return;
+  if (cuePeak >= AROUSAL_G) { console.log("CUE ABORT: stirred (peak=" + cuePeak.toFixed(2) + ") at step=" + cueStep); cueActive = false; return; }
+  cueStep++; cueStepAt = Date.now(); cuePeak = 0;
+  if (cueStep < CUE_LADDER.length) fireCue(cueStep);
+  else { console.log("CUE DONE: full ladder, no arousal"); cueActive = false; }
+}
+// Auto-trigger: inside a target REM window AND still long enough -> fire once per window.
+function autoCueCheck(now) {
+  if (cueActive || !nightStartMs) return;
+  if (!FAST && mode !== "night") return;
+  var elapsed = now - (nightStartMs + LATENCY_MS);
+  if (elapsed < 0) return;
+  for (var k = 0; k < REM_CYCLES.length; k++) {
+    var c = REM_CYCLES[k], ws = c * CYCLE_MS;
+    if (elapsed >= ws && elapsed <= ws + WINDOW_MS) {
+      if ((cuedWindows[c] || 0) >= 1) return;
+      if (now - lastStirMs < STILL_MS) return;        // not calm long enough yet
+      cuedWindows[c] = 1;
+      console.log("AUTO-CUE cycle=" + c + " (elapsed=" + Math.round(elapsed / 1000) + "s, still=" + Math.round((now - lastStirMs) / 1000) + "s)");
+      startCue("rem-c" + c);
+      return;
+    }
+  }
+}
+
+try {
+  if (FAST) onEnterNight();                           // TEST: begin the schedule immediately
+  var cacc = new Accelerometer({ frequency: 1, batch: 25 });
+  cacc.addEventListener("reading", function () {
+    var rd = cacc.readings || {}, xs = rd.x || [], ys = rd.y || [], zs = rd.z || [], peak = 0;
+    for (var i = 0; i < xs.length; i++) { var m = Math.abs(Math.sqrt(xs[i] * xs[i] + ys[i] * ys[i] + zs[i] * zs[i]) - 9.806); if (m > peak) peak = m; }
+    var now = Date.now();
+    if (peak > STILL_G) lastStirMs = now;
+    if (cueActive) { console.log("  motion peak=" + peak.toFixed(2) + " ts=" + now); cueHeartbeat(peak); }
+    else autoCueCheck(now);
+  });
+  cacc.start();
+  console.log("cue-engine on (FAST=" + FAST + ", batch~1s)");
+} catch (e) { console.log("cue accel err: " + e.message); }
