@@ -148,6 +148,43 @@ async function hist(startD, endD) {
   console.log(`\nwrote ${nights.length} nights (${stageN} with REM stages) ${nights[0] && nights[0].date} .. ${nights[nights.length - 1] && nights[nights.length - 1].date} -> docs/reference/sleep_trends.csv`);
 }
 
+// REM timing relative to sleep onset, across the whole history -> where to aim the cue.
+async function remtiming(startD, endD) {
+  let tok = await refreshIfNeeded(loadTok());
+  if (!startD) { const p = await getJson(tok, "/1/user/-/profile.json"); startD = (p && p.user && p.user.memberSince) || "2016-01-01"; }
+  endD = endD || new Date().toISOString().slice(0, 10);
+  const BIN = 30;                                  // minutes per bucket
+  const remMin = {}, nightsWithRem = {};
+  let nights = 0;
+  for (let s = startD; s <= endD; s = addDays(s, 100)) {
+    const e = minDate(addDays(s, 99), endD);
+    const sj = await getJson(tok, `/1.2/user/-/sleep/date/${s}/${e}.json`);
+    for (const sl of ((sj && sj.sleep) || [])) {
+      if (sl.type !== "stages" || !sl.isMainSleep) continue;
+      const data = (sl.levels && sl.levels.data) || [];
+      if (!data.length) continue;
+      nights++;
+      const onset = Date.parse(data[0].dateTime), seen = {};
+      for (const seg of data) {
+        if (seg.level !== "rem") continue;
+        const bin = Math.floor(((Date.parse(seg.dateTime) + seg.seconds * 500) - onset) / 60000 / BIN);
+        if (bin < 0) continue;
+        remMin[bin] = (remMin[bin] || 0) + seg.seconds / 60;
+        if (!seen[bin]) { nightsWithRem[bin] = (nightsWithRem[bin] || 0) + 1; seen[bin] = 1; }
+      }
+    }
+  }
+  console.log(`nights=${nights}, bin=${BIN}min, since sleep onset:`);
+  const out = ["bin_start_min,hours,avg_rem_min_per_night,pct_nights_with_rem"];
+  for (const b of Object.keys(remMin).map(Number).sort((x, y) => x - y)) {
+    const avg = remMin[b] / nights, pct = 100 * nightsWithRem[b] / nights;
+    console.log(`  ${String(b * BIN).padStart(4)}min (${(b * BIN / 60).toFixed(1)}h): avgREM=${avg.toFixed(1)}min  nights_w_REM=${pct.toFixed(0)}%`);
+    out.push([b * BIN, (b * BIN / 60).toFixed(2), avg.toFixed(2), pct.toFixed(1)].join(","));
+  }
+  fs.writeFileSync(path.join(REF, "rem_timing.csv"), out.join("\n") + "\n");
+  console.log(`wrote -> docs/reference/rem_timing.csv`);
+}
+
 const [cmd, a, b] = process.argv.slice(2);
-const run = cmd === "start" ? start() : cmd === "hist" ? hist(a, b) : finish(a, b);
+const run = cmd === "start" ? start() : cmd === "hist" ? hist(a, b) : cmd === "remtiming" ? remtiming(a, b) : finish(a, b);
 run.catch((e) => { console.error("error:", e.message); process.exit(1); });
