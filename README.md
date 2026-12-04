@@ -8,6 +8,11 @@ USB, no Google Health app, no cloud at runtime. Two halves:
 - **Nighttime:** a gentle haptic **dream cue timed to REM**, meant to seep into the dream as a
   lucidity trigger (the MILD / targeted-lucidity technique).
 
+<p align="center">
+  <img src="docs/img/oneiro-face.png" alt="The Oneiro clock face on a Fitbit Sense 2 — blackletter clock, date, dithered Oneiroi wings" width="300">
+  <br><em>The face running on a Sense 2: blackletter clock, date, and last night's cue count, framed by the Oneiroi wings.</em>
+</p>
+
 The Fitbit on-device SDK exposes no REM data (only `awake`/`asleep`, and it stops when the
 screen is off). So Oneiro **estimates REM on-watch from heart rate + motion**, using a detector
 **trained on your own sleep**.
