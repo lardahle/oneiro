@@ -74,6 +74,9 @@ function countRecentCues() {        // cue-starts in the last 16h (for the morni
     return n;
   } catch (e) { return 0; }
 }
+var DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function fmtDate(d) { return DOW[d.getDay()] + " " + MON[d.getMonth()] + " " + d.getDate(); }
 function isNight(d) { var h = d.getHours(); return (h >= NIGHT_START_HOUR) || (h < WAKE_HOUR); }
 function nextWake() { var w = new Date(); w.setHours(WAKE_HOUR, 0, 0, 0); if (w.getTime() <= Date.now()) w.setTime(w.getTime() + 86400000); return w.getTime(); }
 function parseState() { try { return JSON.parse(fs.readFileSync(STATE, "utf-8")); } catch (e) { return {}; } }
@@ -251,9 +254,8 @@ clock.ontick = function (evt) {
   renderTime(d);
   setMode((FAST || forceNight || isNight(d)) ? "night" : "day");
   if (mode === "day") {
-    var mins = Math.max(0, Math.round((nextRcAt - Date.now()) / 60000));
-    statusLbl.text = rcShowing ? "- reality check -" : ("next RC " + (mins >= 1 ? mins + "m" : "<1m"));
-    presetLbl.text = "last night: " + lastNightCues;     // cues fired last night (readable with no USB)
+    statusLbl.text = rcShowing ? "- reality check -" : fmtDate(d);   // date, not the next-RC countdown
+    presetLbl.text = "cues: " + lastNightCues;           // cues fired last night (fits the label buffer now)
     if (!rcShowing && Date.now() >= nextRcAt) showRC("timed");
   } else {
     statusLbl.text = "logging " + samples;
@@ -264,6 +266,12 @@ clock.ontick = function (evt) {
 lastNightCues = countRecentCues();
 applyLayout();
 if (rows.length > 0) dump("launch");
+try {   // dump the cue-event history so "did it buzz?" is answerable via a relaunch (no reinstall)
+  var ev = fs.readFileSync(EVENTS, "utf-8").split("\n").filter(function (l) { return l.length; });
+  console.log("=== ONEIRO EVENTS n=" + ev.length + " ===");
+  for (var ei = 0; ei < ev.length; ei++) console.log("EV " + ev[ei]);
+  console.log("=== EVENTS END ===");
+} catch (e) { console.log("=== ONEIRO EVENTS n=0 (none) ==="); }
 console.log("Oneiro unified start. TEST=" + TEST + " restored=" + rows.length);
 
 // ===== Night cue engine: escalating gentle haptic, auto-fired in REM windows =====

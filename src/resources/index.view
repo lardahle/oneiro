@@ -16,7 +16,7 @@
   <image id="imgM1"    x="0" y="135" width="40" height="108" display="none" />
   <image id="imgAmpm"  x="0" y="135" width="58" height="108" display="none" />
     <text id="status" x="50%" y="90" text-anchor="middle" text-length="20" font-family="Seville-Book" font-size="22" fill="#9a917d" pointer-events="none">day</text>
-    <text id="preset" x="50%" y="231" text-anchor="middle" font-family="Seville-Book" font-size="24" fill="#c9a24a" pointer-events="none">Med</text>
+    <text id="preset" x="50%" y="231" text-anchor="middle" text-length="16" font-family="Seville-Book" font-size="24" fill="#c9a24a" pointer-events="none">cues: 0</text>
   </g>
 
   <!-- small tap zone (bottom) to cycle the cadence preset -->
