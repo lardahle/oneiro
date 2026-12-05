@@ -23,6 +23,7 @@ const HOUR12 = true;        // 12-hour clock (false = 24h)                 // te
 const NIGHT_START_HOUR = 23;
 const WAKE_HOUR = 9;
 const RC_INTERVAL_MIN = 45;  // ~lit. 10/day; tap the face for an RC on demand
+const DAY_CUE_PATTERN = "buzz";  // screen-off daytime RC buzz (the clock tick can't fire screen-off). "alert"=alarm-strong, "bump"/"nudge-nudge"=softer
 const RCS = ["Pinch your nose", "Count fingers", "Read text twice", "Check time 2x",
              "Finger thru palm?", "Mirror check", "Flip a switch", "Jump - float?",
              "How'd I get here?", "Look at hands", "Breathe, mouth shut", "Read a sign 2x",
@@ -86,6 +87,7 @@ function pad(n) { return n < 10 ? "0" + n : "" + n; }
 
 /* DAY: reality-checks */
 let rcLast = -1, rcShowing = false, rcCount = 0;
+let pendingWakeRc = false;          // a screen-off day-cue fired; show the visual RC prompt on next wrist-raise
 function intervalMs() { return RC_INTERVAL_MIN * 60000; }
 let nextRcAt = Date.now() + intervalMs();
 function showRC(reason) {
@@ -103,7 +105,7 @@ function showRC(reason) {
 function dismissRC() { if (rcShowing) { rcShowing = false; rc.style.display = "none"; nextRcAt = Date.now() + intervalMs(); } }
 
 /* NIGHT: batch logger */
-let rows = [], samples = 0, accMotionPeak = 0, lastWriteMs = 0;
+let rows = [], samples = 0, accMotionPeak = 0, lastWriteMs = 0, accMotionSum = 0, accMotionN = 0;
 let nacc = null, lastBatchMs = 0, restlessMs = 0;
 try {
   if (fs.existsSync(LOG)) {
@@ -129,16 +131,44 @@ function dump(tag) {
 // One accelerometer at night serves everything: stillness tracking, the cue heartbeat,
 // and the motion+battery log. (HR is walled off on Sense 2, so it's dropped entirely.)
 function nightReading() {
-  var rd = nacc.readings || {}, xs = rd.x || [], ys = rd.y || [], zs = rd.z || [], peak = 0;
-  for (var i = 0; i < xs.length; i++) { var m = Math.abs(Math.sqrt(xs[i] * xs[i] + ys[i] * ys[i] + zs[i] * zs[i]) - 9.806); if (m > peak) peak = m; }
+  var rd = nacc.readings || {}, xs = rd.x || [], ys = rd.y || [], zs = rd.z || [], peak = 0, sum = 0, nn = xs.length;
+  for (var i = 0; i < nn; i++) { var m = Math.abs(Math.sqrt(xs[i] * xs[i] + ys[i] * ys[i] + zs[i] * zs[i]) - 9.806); if (m > peak) peak = m; sum += m; }
+  var mean = nn ? sum / nn : 0;                         // batch-mean |accel-g|: the atonia/arousal signal for training
   var now = Date.now();
   var dt = lastBatchMs ? (now - lastBatchMs) : 1000; lastBatchMs = now;
   if (peak > STILL_G) lastStirMs = now;                 // stillness / arousal signal
 
-  if (!nightStartMs) {                                  // ONSET: in the window, not on the charger, after sustained calm
+  // --- CONTINUOUS training trace: log motion every ~minute through the whole sleep window (or an
+  //     active schedule), off charger -- decoupled from the cue engine, so every night yields a full
+  //     IMU-derived trace (peak + mean) to align against Fitbit cloud sleep stages. HR col=0 (dead on Sense 2). ---
+  if (!RETRIEVE) {
+    if (peak > accMotionPeak) accMotionPeak = peak;
+    accMotionSum += mean; accMotionN++;
+    var doLog = (FAST || nightStartMs || inSleepWindow(new Date(now))) && (FAST || !isCharging());
+    if (doLog && now - lastWriteMs >= WRITE_MS) {
+      lastWriteMs = now;
+      var mo = accMotionN ? accMotionSum / accMotionN : 0;
+      if (rows.length > 2000) rows.shift();             // safety cap (~33h at 1/min); daily pull keeps it small
+      rows.push([now, -(new Date().getTimezoneOffset()), 0, accMotionPeak.toFixed(2), battery.chargeLevel, mo.toFixed(3)].join(","));
+      samples++; accMotionPeak = 0; accMotionSum = 0; accMotionN = 0; flush();
+    }
+  }
+
+  if (!nightStartMs) {                                  // not in a sleep schedule: daytime RC + onset watch
+    // Daytime reality-check buzz. clock.ontick can't fire with the screen off, so when the screen
+    // is dark we ride this always-on accel instead (same heartbeat that detects sleep at night).
+    // Screen-ON reality checks stay with the tick (they get the visible prompt); this one only has
+    // to be FELT, so it uses a stronger pattern. Shares the tick's nextRcAt schedule -> no double buzz.
+    if (!cueActive && !CUE_TEST && !display.on && !isCharging() && !inSleepWindow(new Date(now)) && now >= nextRcAt) {
+      nextRcAt = now + intervalMs();
+      try { vibration.start(DAY_CUE_PATTERN); } catch (e) {}
+      pendingWakeRc = true;                            // show the visual prompt when the wrist comes up
+      logEvent("day-cue");
+      console.log("DAY-CUE pattern=" + DAY_CUE_PATTERN + " screenOff ts=" + now);
+    }
     if ((FAST || inSleepWindow(new Date(now))) && (FAST || !isCharging()) && (now - lastStirMs >= ONSET_STILL_MS)) {
       try { if (rows.length) fs.writeFileSync("oneiro_prev.csv", rows.join("\n"), "utf-8"); } catch (e) {}   // keep last night retrievable
-      rows = []; samples = 0; lastWriteMs = 0; restlessMs = 0;
+      rows = []; samples = 0; lastWriteMs = 0; restlessMs = 0; accMotionPeak = 0; accMotionSum = 0; accMotionN = 0;
       nightStartMs = now - ONSET_STILL_MS; cuedWindows = {}; saveState(); logEvent("onset");
       console.log("sleep onset detected, nightStart=" + nightStartMs);
     }
@@ -153,14 +183,6 @@ function nightReading() {
   if (elapsed < REM_WINDOWS[0][0]) {                    // re-arm: sustained motion before window 1 = not actually asleep
     if (peak > STILL_G) restlessMs += dt; else restlessMs = Math.max(0, restlessMs - dt);
     if (restlessMs > REARM_MS) { nightStartMs = 0; cuedWindows = {}; restlessMs = 0; saveState(); console.log("re-arm: active, re-detecting onset"); return; }
-  }
-  if (!RETRIEVE) {                                      // log motion + battery (HR col = 0, unavailable on Sense 2)
-    if (peak > accMotionPeak) accMotionPeak = peak;
-    if (now - lastWriteMs >= WRITE_MS) {
-      lastWriteMs = now;
-      rows.push([now, -(new Date().getTimezoneOffset()), 0, accMotionPeak.toFixed(2), battery.chargeLevel, 0].join(","));
-      samples++; accMotionPeak = 0; flush();
-    }
   }
   if (cueActive) cueHeartbeat(peak);                    // drive an active cue's escalation/abort
   else autoCueCheck(now);                               // or check whether to start one
@@ -196,6 +218,18 @@ function toggleNight() {
   applyMode();                                             // switch mode now, don't wait for next minute
   renderTime(new Date());                                  // swap chrome + redraw now
 }
+// Calibration bench (CUE_TEST only): each tap fires the next pattern, weakest->strongest, and
+// shows its name, so you can report the gentlest one you reliably feel. No arousal abort (you're
+// awake and moving), no ladder — one clean pattern per tap.
+var CAL = ["nudge", "nudge-nudge", "bump", "buzz", "alert"], calIdx = 0;
+function calStep() {
+  var p = CAL[calIdx % CAL.length];
+  try { vibration.start(p); } catch (e) {}
+  statusLbl.text = "feel? " + p;
+  presetLbl.text = ((calIdx % CAL.length) + 1) + "/" + CAL.length;
+  console.log("CAL " + p);
+  calIdx++;
+}
 // Hold (~1.5s) toggles night mode: the timer fires while the finger is still
 // down so the buzz tells you to let go. A short tap keeps its old action.
 let holdTimer = 0, holdFired = false;
@@ -206,7 +240,7 @@ presetTap.onmousedown = function () {
 };
 presetTap.onmouseup = function () { if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; } };
 presetTap.onclick = function () {
-  if (CUE_TEST) { startCue("tap"); return; }                // test: tap fires an escalating cue
+  if (CUE_TEST) { calStep(); return; }                      // test: tap steps through patterns to find the felt threshold
   if (holdFired) { holdFired = false; return; }            // this click ended a hold
   if (mode === "night") { dump("tap"); return; }
   if (rcShowing) { dismissRC(); return; }
@@ -243,7 +277,9 @@ function renderTime(d){
 
 try {
   display.addEventListener("change", function () {
-    if (display.on && mode === "day" && !rcShowing && Date.now() >= nextRcAt) showRC("wake");
+    if (!display.on || mode !== "day" || rcShowing) return;
+    if (pendingWakeRc) { pendingWakeRc = false; showRC("after-buzz"); return; }  // explain the screen-off buzz you just felt
+    if (Date.now() >= nextRcAt) showRC("wake");
   });
 } catch (e) { console.log("display err: " + e.message); }
 
@@ -266,6 +302,14 @@ clock.ontick = function (evt) {
 lastNightCues = countRecentCues();
 applyLayout();
 if (rows.length > 0) dump("launch");
+try {   // also dump oneiro_prev.csv: onset rolls the pre-onset rows there, so a relaunch can still recover them
+  var pv = fs.readFileSync("oneiro_prev.csv", "utf-8").split("\n").filter(function (l) { return l.length; });
+  if (pv.length) {
+    console.log("=== ONEIRO PREV DUMP rows=" + pv.length + " ===");
+    for (var pi = 0; pi < pv.length; pi += 30) console.log("#" + pi + "#" + pv.slice(pi, pi + 30).join("|"));
+    console.log("=== ONEIRO PREV END ===");
+  }
+} catch (e) {}
 try {   // dump the cue-event history so "did it buzz?" is answerable via a relaunch (no reinstall)
   var ev = fs.readFileSync(EVENTS, "utf-8").split("\n").filter(function (l) { return l.length; });
   console.log("=== ONEIRO EVENTS n=" + ev.length + " ===");
@@ -298,7 +342,7 @@ var REM_WINDOWS = FAST
 
 var cueActive = false, cueStep = 0, cueStepAt = 0, cuePeak = 0, cueIgnoreUntil = 0;
 var nightStartMs = 0, lastStirMs = Date.now(), cuedWindows = {};
-function onEnterNight() { if (!nightStartMs) { nightStartMs = Date.now(); cuedWindows = {}; saveState(); console.log("cue: night schedule started"); } }
+function onEnterNight() { if (!nightStartMs) { nightStartMs = Date.now(); cuedWindows = {}; saveState(); logEvent("manual-night"); console.log("cue: night schedule started (manual hold)"); } }
 function onExitNight() { if (!FAST) { nightStartMs = 0; cuedWindows = {}; saveState(); } }
 
 function fireCue(level) {

@@ -8,7 +8,7 @@ Writes a clean CSV: epoch_ms,tz_offset_min,hr,motion,battery  (EVENT rows kept a
 import re
 import sys
 
-HEADER = "epoch_ms,tz_offset_min,hr,motion,battery"
+HEADER = "epoch_ms,tz_offset_min,hr,motion_peak,battery,motion_mean"
 
 
 def extract(path):

@@ -3,8 +3,8 @@ src/build/
 *.DS_Store
 src/node_modules
 
-# personal biometric data — never publish
-docs/reference/*.csv
+# personal biometric data — never publish (all of reference/: csv, txt event logs, mood, etc.)
+docs/reference/*
+!docs/reference/.gitkeep
 tools/.pending_auth.json
-docs/reference/mood/
 tools/.fitbit_token.json
