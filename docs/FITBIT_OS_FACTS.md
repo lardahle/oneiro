@@ -54,3 +54,20 @@ Every claim below is tagged with its verification status.
 ### Night of Dec 3→4 (data partially recovered)
 - **What happened:** 3 cues fired (12:54/1:54/3:06 AM). Motion data recovered via console dump before crash-loop era.
 - **Data location:** `docs/reference/night1.csv`, `docs/reference/events_2026-12-04.txt`
+
+## Pre-Install Checklist
+
+Run after every install, before trusting an overnight run. Takes ~2 minutes.
+All 5 must pass or the build is not ready for overnight.
+
+| # | Check | How | Pass |
+|---|-------|-----|------|
+| 1 | Launch probe writes + reads back | Console shows `PROBE write=true size=84 errs=0` | `write=true`, `errs=0` |
+| 2 | File discovery works | Console shows `ONEIRO FILES` with at least one entry (or `(none)` on fresh install — that's OK if probe passed) | No `listDir err` line |
+| 3 | No append errors from previous run | Console shows `PREV-RUN append-errors=` or nothing (fresh install) | Not `append-errors=` with a nonzero count |
+| 4 | No error lines in launch output | Scan all `App:` lines | No `err:` or `Error` lines |
+| 5 | Dump round-trips a file | Wait 2 min (one row gets written if in sleep window, or tap to trigger an RC which logs an event). Tap top-center dump zone. Capture console. Run `python3 -I tools/extract_dump.py <capture> docs/reference/`. | `extract_dump.py` prints `[OK]` on byte count, output file is valid CSV |
+
+**If check 5 fails**, the write→find→dump→extract chain is broken and overnight data will be unrecoverable even if it's being written. Do not sleep on it.
+
+**If check 1 fails**, `appendRow` can't create files — overnight logging will silently fail. Do not sleep on it.
