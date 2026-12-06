@@ -143,7 +143,7 @@ function appendRow(file, line) {
     var fd = fs.openSync(file, "a");
     fs.writeSync(fd, buf, 0, s.length);
     fs.closeSync(fd);
-  } catch (e) { appendErrs++; lastAppendErr = e.message; }
+  } catch (e) { appendErrs++; lastAppendErr = e.message; if (appendErrs === 1) saveState(); }
 }
 function findLogFiles() {
   var names = [];
