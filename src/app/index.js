@@ -96,7 +96,7 @@ function fmtDate(d) { return DOW[d.getDay()] + " " + MON[d.getMonth()] + " " + d
 function isNight(d) { var h = d.getHours(); return (h >= NIGHT_START_HOUR) || (h < WAKE_HOUR); }
 function nextWake() { var w = new Date(); w.setHours(WAKE_HOUR, 0, 0, 0); if (w.getTime() <= Date.now()) w.setTime(w.getTime() + 86400000); return w.getTime(); }
 function parseState() { try { return JSON.parse(fs.readFileSync(STATE, "utf-8")); } catch (e) { return {}; } }
-function saveState() { try { fs.writeFileSync(STATE, JSON.stringify({ releaseAt: forceNight ? releaseAt : 0, nightStartMs: nightStartMs, cuedWindows: cuedWindows, forceDayUntil: forceDayUntil }), "utf-8"); } catch (e) {} }
+function saveState() { try { fs.writeFileSync(STATE, JSON.stringify({ releaseAt: forceNight ? releaseAt : 0, nightStartMs: nightStartMs, cuedWindows: cuedWindows, forceDayUntil: forceDayUntil, appendErrs: appendErrs, lastAppendErr: lastAppendErr }), "utf-8"); } catch (e) {} }
 function median(a) { if (!a.length) return 0; a.sort(function (x, y) { return x - y; }); return a[Math.floor(a.length / 2)]; }
 function pad(n) { return n < 10 ? "0" + n : "" + n; }
 
@@ -133,21 +133,30 @@ function strToAB(s) {
   for (var i = 0; i < s.length; i++) v[i] = s.charCodeAt(i) & 0xff;
   return buf;
 }
-function appendRow(file, line) {         // append one CSV line; try/catch so OOM/full storage doesn't kill the face
+var appendErrs = 0, lastAppendErr = "";
+function appendRow(file, line) {
   try {
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(file, CSV_HEADER + "\n", "utf-8");
+    }
     var s = line + "\n", buf = strToAB(s);
     var fd = fs.openSync(file, "a");
     fs.writeSync(fd, buf, 0, s.length);
     fs.closeSync(fd);
-  } catch (e) { console.log("append err: " + e.message); }
+  } catch (e) { appendErrs++; lastAppendErr = e.message; }
 }
-function pruneOldLogs(keep) {            // keep newest `keep` on_*.csv files; unlink the rest
-  try {
-    var it = fs.listDirSync("/"), names = [], r;
-    while (!(r = it.next()).done) { if (r.value && r.value.indexOf(LOG_PREFIX) === 0 && r.value.indexOf(".csv") > 0) names.push(r.value); }
-    names.sort();                        // date-keyed names sort chronologically
-    while (names.length > keep) { try { fs.unlinkSync(names.shift()); } catch (e) {} }
-  } catch (e) {}
+function findLogFiles() {
+  var names = [];
+  for (var di = 0; di < LOG_KEEP + 7; di++) {
+    var f = logFileName(new Date(Date.now() - di * 86400000));
+    try { if (fs.existsSync(f) && names.indexOf(f) < 0) names.push(f); } catch (e) {}
+  }
+  names.sort();
+  return names;
+}
+function pruneOldLogs(keep) {
+  var names = findLogFiles();
+  while (names.length > keep) { try { fs.unlinkSync(names.shift()); } catch (e) {} }
 }
 // ===== Paced streaming dump: reads a file in DUMP_CHUNK_BYTES slices, one console.log per
 // slice spaced DUMP_LINE_MS apart. Never a CPU burst, never the whole file in memory, never
@@ -156,14 +165,10 @@ function pruneOldLogs(keep) {            // keep newest `keep` on_*.csv files; u
 var dumping = false, dumpState = null;
 function startDump(reason) {
   if (dumping) { console.log("dump already running"); return; }
-  var it, names = [];
-  try { it = fs.listDirSync("/"); var r; while (!(r = it.next()).done) { if (r.value && r.value.indexOf(LOG_PREFIX) === 0 && r.value.indexOf(".csv") > 0) names.push(r.value); } } catch (e) {}
-  names.sort();
-  // One-time legacy salvage: pre-refactor files still live in fs; dump them too so we can
-  // recover the pre-refactor overnight traces cleanly (the old launch-dump truncated them).
+  var names = findLogFiles();
   var legacy = ["oneiro_p0.csv", "oneiro_prev.csv"];
   for (var li = 0; li < legacy.length; li++) { try { if (fs.existsSync(legacy[li])) names.push(legacy[li]); } catch (e) {} }
-  if (!names.length) { console.log("=== ONEIRO NO LOGS ==="); return; }
+  if (!names.length) { console.log("=== ONEIRO NO LOGS === appendErrs=" + appendErrs + " lastErr=" + lastAppendErr); return; }
   dumping = true;
   dumpState = { files: names, fi: 0, fd: 0, pos: 0, size: 0, idx: 0, totalIdx: 0, reason: reason };
   logHeap("dump-start");
@@ -325,6 +330,7 @@ function calStep() {
 var forceDayUntil = 0;
 function startForceDay() {
   forceDayUntil = Date.now() + FORCE_DAY_MS;
+  forceNight = false; releaseAt = 0;
   saveState();
   vibration.start("nudge");
   console.log("force-day until " + forceDayUntil);
@@ -423,11 +429,24 @@ try {
   for (var ei = 0; ei < ev.length; ei++) console.log("EV " + ev[ei]);
   console.log("=== EVENTS END ===");
 } catch (e) { console.log("=== ONEIRO EVENTS n=0 ==="); }
-// List what per-night files exist on-watch so a morning pull knows what's recoverable
+// List per-night files via existsSync probing (listDirSync("/") fails on Fitbit OS)
 try {
-  var it2 = fs.listDirSync("/"), r2, logs = [];
-  while (!(r2 = it2.next()).done) { if (r2.value && r2.value.indexOf(LOG_PREFIX) === 0) { try { logs.push(r2.value + ":" + fs.statSync(r2.value).size); } catch (e) {} } }
-  logs.sort(); console.log("ONEIRO FILES " + logs.join(" "));
+  var logs = findLogFiles().map(function (f) { try { return f + ":" + fs.statSync(f).size; } catch (e) { return f + ":?"; } });
+  console.log("ONEIRO FILES " + (logs.length ? logs.join(" ") : "(none)"));
+} catch (e) {}
+// Launch probe: verify appendRow actually creates+writes a file, then clean up
+try {
+  var probe = "on_probe.csv";
+  appendRow(probe, "0,0,0,0,0,0,0");
+  var pOK = fs.existsSync(probe);
+  var pSz = pOK ? fs.statSync(probe).size : -1;
+  console.log("PROBE write=" + pOK + " size=" + pSz + " errs=" + appendErrs + " lastErr=" + lastAppendErr);
+  if (pOK) fs.unlinkSync(probe);
+} catch (e) { console.log("PROBE err: " + e.message); }
+// Report any append errors from previous run (persisted in state)
+try {
+  var st2 = parseState();
+  if (st2.appendErrs) console.log("PREV-RUN append-errors=" + st2.appendErrs + " lastErr=" + (st2.lastAppendErr || "?"));
 } catch (e) {}
 logHeap("launch");
 console.log("Oneiro unified start. TEST=" + TEST + " SYNTH=" + SYNTH);
