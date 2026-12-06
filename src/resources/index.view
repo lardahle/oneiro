@@ -22,6 +22,10 @@
   <!-- small tap zone (bottom) to cycle the cadence preset -->
   <rect id="presetTap" x="0" y="0" width="100%" height="100%" fill="black" opacity="0" pointer-events="fill" />
 
+  <!-- dedicated dump zone: top-center strip, above the clock. On-demand streaming console dump
+       of the per-night files -- the ONLY way to pull data (no launch dump = no crash loop). -->
+  <rect id="dumpTap" x="128" y="0" width="80" height="60" fill="black" opacity="0" pointer-events="fill" />
+
   <!-- reality-check overlay -->
   <g id="rc" display="none">
     <rect x="0" y="0" width="100%" height="100%" fill="#0a0806" pointer-events="none" />

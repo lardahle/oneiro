@@ -144,7 +144,15 @@ async function hist(startD, endD) {
     if (m.type === "stages") stageN++;
     out.push([m.date, m.type, m.asleep, m.eff, m.rem, m.deep, m.light, m.wake, remPct, restByDate[m.date] || ""].join(","));
   }
-  fs.writeFileSync(path.join(REF, "sleep_trends.csv"), out.join("\n") + "\n");
+  const dest = path.join(REF, "sleep_trends.csv");
+  if (nights.length === 0) {   // a failed/empty pull must NEVER clobber an existing history
+    console.error(`\nREFUSED to write: 0 nights returned (token expired or range empty). Left ${fs.existsSync(dest) ? "existing" : "no"} sleep_trends.csv untouched.`);
+    return;
+  }
+  if (fs.existsSync(dest)) {   // back up the prior history before replacing it
+    try { fs.copyFileSync(dest, dest + "." + new Date().toISOString().slice(0, 10) + ".bak"); } catch (e) {}
+  }
+  fs.writeFileSync(dest, out.join("\n") + "\n");
   console.log(`\nwrote ${nights.length} nights (${stageN} with REM stages) ${nights[0] && nights[0].date} .. ${nights[nights.length - 1] && nights[nights.length - 1].date} -> docs/reference/sleep_trends.csv`);
 }
 

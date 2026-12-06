@@ -1,51 +1,69 @@
 #!/usr/bin/env python3
-"""Extract Oneiro's overnight CSV from a captured Fitbit debug-console log.
+"""Extract Oneiro's paced streaming dump from a captured Fitbit debug-console log.
 
-The watch dumps rows between `=== ONEIRO LOG DUMP ... ===` and `=== ONEIRO LOG END ===`.
-Usage:  python3 -I extract_dump.py <captured-debug-log.txt> [out.csv]
-Writes a clean CSV: epoch_ms,tz_offset_min,hr,motion,battery  (EVENT rows kept as markers).
+The watch (on-demand, tap top of day face) emits:
+  === ONEIRO DUMP START (<reason>) files=N ===
+  === FILE <name> bytes=<size> ===
+  #0#<~2KB-chunk, newlines replaced by '|'>
+  #1#<~2KB-chunk>
+  ...
+  === FILE END <name> read=<bytes> ===
+  (next file...)
+  === ONEIRO DUMP END idx=<total> ===
+
+Usage:  python3 -I extract_dump.py <captured-debug-log.txt> [out_dir]
+Writes one CSV per file, named exactly as it was on the watch (on_YYYYMMDD.csv).
+Verifies reassembled bytes against the header's byte count.
 """
-import re
-import sys
+import re, sys, os
 
-HEADER = "epoch_ms,tz_offset_min,hr,motion_peak,battery,motion_mean"
+FILE_HEADER = re.compile(r"=== FILE (\S+) bytes=(\d+) ===")
+FILE_END    = re.compile(r"=== FILE END (\S+) read=(\d+) ===")
+CHUNK       = re.compile(r"^#(\d+)#(.*)$")
+PACKED_PREFIX = re.compile(r"^.*?App:\s*")
 
 
-def extract(path):
-    rows, in_block = [], False
+def extract(path, out_dir):
+    cur_name, cur_expected, chunks = None, 0, []
+    wrote = 0
     with open(path, encoding="utf-8", errors="replace") as fh:
         for raw in fh:
-            # strip ANSI + the CLI's `App: ` prefix and timestamps
-            line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw).strip()
-            line = re.sub(r"^.*?App:\s*", "", line)
-            if "ONEIRO LOG DUMP" in line:
-                in_block = True
+            # strip ANSI + Fitbit CLI App: prefix + timestamp
+            line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw)
+            line = PACKED_PREFIX.sub("", line).rstrip("\r\n")
+            # also strip "(app/index.js:N,N)" trailers
+            line = re.sub(r"\(app/[^)]+\)\s*$", "", line).rstrip()
+            m = FILE_HEADER.search(line)
+            if m:
+                cur_name, cur_expected, chunks = m.group(1), int(m.group(2)), []
                 continue
-            if "ONEIRO LOG END" in line:
-                in_block = False
+            m = FILE_END.search(line)
+            if m:
+                if cur_name is None:
+                    continue
+                payload = "".join(chunks).replace("|", "\n")
+                got = len(payload.encode("utf-8"))
+                verdict = "OK" if got == cur_expected else f"MISMATCH expected={cur_expected} got={got}"
+                out_path = os.path.join(out_dir, cur_name)
+                with open(out_path, "w", encoding="utf-8") as outfh:
+                    outfh.write(payload)
+                print(f"wrote {out_path} rows={payload.count(chr(10))} bytes={got} [{verdict}]")
+                wrote += 1
+                cur_name, cur_expected, chunks = None, 0, []
                 continue
-            if in_block and re.match(r"^\d{10,},", line):
-                rows.append(line.split("(app/")[0].strip())
-    return rows
+            m = CHUNK.match(line)
+            if m and cur_name is not None:
+                chunks.append(m.group(2))
+    print(f"total files extracted: {wrote}")
 
 
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(1)
-    rows = extract(sys.argv[1])
-    out = sys.argv[2] if len(sys.argv) > 2 else "oneiro_night.csv"
-    data = [r for r in rows if ",EVENT," not in r]
-    events = [r for r in rows if ",EVENT," in r]
-    with open(out, "w", encoding="utf-8") as fh:
-        fh.write(HEADER + "\n")
-        fh.write("\n".join(data) + ("\n" if data else ""))
-    print(f"wrote {len(data)} sample rows + {len(events)} event markers -> {out}")
-    if data:
-        print("first:", data[0])
-        print("last: ", data[-1])
-    for e in events:
-        print("event:", e)
+    out = sys.argv[2] if len(sys.argv) > 2 else "."
+    os.makedirs(out, exist_ok=True)
+    extract(sys.argv[1], out)
 
 
 if __name__ == "__main__":

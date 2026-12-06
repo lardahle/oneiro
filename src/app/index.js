@@ -12,10 +12,12 @@ import { vibration } from "haptics";
 import { me as appbit } from "appbit";
 import * as fs from "fs";
 import { display } from "display";
+import { memory } from "system";
 import { LAYOUT } from "./layout";
 
 const TEST = false;
 const RETRIEVE = false;     // normal operation (set true only to recover a saved log)
+const SYNTH = false;        // test: seed ~800 rows via appendRow, then pull to validate the dump path (set false for real use)
 // Cue-engine test flags, declared early so clock.ontick's first tick (fires during load) sees them.
 var CUE_TEST = false;       // true: tap the face to fire a cue by hand (testing)
 var FAST = false;           // true: compress schedule + bypass clock/charger guards (testing only)
@@ -29,9 +31,22 @@ const RCS = ["Pinch your nose", "Count fingers", "Read text twice", "Check time 
              "How'd I get here?", "Look at hands", "Breathe, mouth shut", "Read a sign 2x",
              "Is this a dream?", "Recall last hour", "Look away & back", "Spin around",
              "Stretch a finger", "Push palm to palm", "Toggle a light", "Where am I?"];
-const LOG = "oneiro_p0.csv";
+const LOG_PREFIX = "on_";              // per-night file: on_YYYYMMDD.csv (keyed to sleep-window start date)
+const LOG_KEEP = 7;                    // keep last N nights on-watch, oldest get unlinkSync'd
 const BATCH = 25;
 const WRITE_MS = TEST ? 10000 : 60000;
+const DUMP_CHUNK_BYTES = 2048;         // bytes per readSync slice -> one console.log line
+const DUMP_LINE_MS = 350;              // ms between dump lines (bridge drains ~3 lines/sec; queue-floods above ~50 lines burst)
+const FORCE_DAY_MS = 30 * 60000;       // tap night face -> force day for 30 min then let the clock take over
+const CSV_HEADER = "epoch_ms,tz_offset_min,hr,motion_peak,battery,motion_mean,js_mem_used";
+function kb(b) { return Math.round(b / 1024); }
+function logHeap(tag) { try { console.log(tag + " heap js used=" + kb(memory.js.used) + "kB tot=" + kb(memory.js.total) + "kB peak=" + kb(memory.js.peak) + "kB"); } catch (e) {} }
+try { memory.monitor.onmemorypressurechange = function () { console.log("MEM-PRESSURE " + memory.monitor.pressure + " used=" + kb(memory.js.used) + "kB"); }; } catch (e) {}
+function dateKey(d) {                  // YYYYMMDD of the sleep window this timestamp belongs to (before 8 AM = yesterday)
+  var x = new Date(d.getTime()); if (x.getHours() < SLEEP_WIN_END) x.setTime(x.getTime() - 86400000);
+  return "" + x.getFullYear() + pad(x.getMonth() + 1) + pad(x.getDate());
+}
+function logFileName(d) { return LOG_PREFIX + dateKey(d) + ".csv"; }
 
 var imgH10=document.getElementById("imgH10"), imgH1=document.getElementById("imgH1"),
     imgColon=document.getElementById("imgColon"), imgM10=document.getElementById("imgM10"),
@@ -81,7 +96,7 @@ function fmtDate(d) { return DOW[d.getDay()] + " " + MON[d.getMonth()] + " " + d
 function isNight(d) { var h = d.getHours(); return (h >= NIGHT_START_HOUR) || (h < WAKE_HOUR); }
 function nextWake() { var w = new Date(); w.setHours(WAKE_HOUR, 0, 0, 0); if (w.getTime() <= Date.now()) w.setTime(w.getTime() + 86400000); return w.getTime(); }
 function parseState() { try { return JSON.parse(fs.readFileSync(STATE, "utf-8")); } catch (e) { return {}; } }
-function saveState() { try { fs.writeFileSync(STATE, JSON.stringify({ releaseAt: forceNight ? releaseAt : 0, nightStartMs: nightStartMs, cuedWindows: cuedWindows }), "utf-8"); } catch (e) {} }
+function saveState() { try { fs.writeFileSync(STATE, JSON.stringify({ releaseAt: forceNight ? releaseAt : 0, nightStartMs: nightStartMs, cuedWindows: cuedWindows, forceDayUntil: forceDayUntil }), "utf-8"); } catch (e) {} }
 function median(a) { if (!a.length) return 0; a.sort(function (x, y) { return x - y; }); return a[Math.floor(a.length / 2)]; }
 function pad(n) { return n < 10 ? "0" + n : "" + n; }
 
@@ -104,29 +119,97 @@ function showRC(reason) {
 }
 function dismissRC() { if (rcShowing) { rcShowing = false; rc.style.display = "none"; nextRcAt = Date.now() + intervalMs(); } }
 
-/* NIGHT: batch logger */
-let rows = [], samples = 0, accMotionPeak = 0, lastWriteMs = 0, accMotionSum = 0, accMotionN = 0;
+/* NIGHT: append-mode logger -- flat memory, O(1) per row. No in-memory rows[].
+   One file per night (on_YYYYMMDD.csv keyed to sleep-window start). Dump is
+   on-demand only, streamed in paced 2KB slices. This replaces the crash-loop path
+   where rows[] grew + writeFileSync rewrote the whole file every minute + launch
+   tried to dump everything synchronously. Per advisor + dev.fitbit.com/fs ref. */
+let samples = 0, accMotionPeak = 0, lastWriteMs = 0, accMotionSum = 0, accMotionN = 0;
 let nacc = null, lastBatchMs = 0, restlessMs = 0;
-try {
-  if (fs.existsSync(LOG)) {
-    var prev = fs.readFileSync(LOG, "utf-8").split("\n").filter(function (l) { return l.length > 0; });
-    var firstTs = prev.length ? parseInt(prev[0].split(",")[0], 10) : 0;
-    rows = (RETRIEVE || (firstTs && (Date.now() - firstTs) < 14 * 3600 * 1000)) ? prev : [];  // keep a full night's rows across a restart
+// CSV is pure ASCII, so manual char-code -> Uint8Array. TextEncoder is NOT in Fitbit OS's JS
+// runtime (ReferenceError on-device, 2026-12-05 crash). Avoid Web APIs entirely for this path.
+function strToAB(s) {
+  var buf = new ArrayBuffer(s.length), v = new Uint8Array(buf);
+  for (var i = 0; i < s.length; i++) v[i] = s.charCodeAt(i) & 0xff;
+  return buf;
+}
+function appendRow(file, line) {         // append one CSV line; try/catch so OOM/full storage doesn't kill the face
+  try {
+    var s = line + "\n", buf = strToAB(s);
+    var fd = fs.openSync(file, "a");
+    fs.writeSync(fd, buf, 0, s.length);
+    fs.closeSync(fd);
+  } catch (e) { console.log("append err: " + e.message); }
+}
+function pruneOldLogs(keep) {            // keep newest `keep` on_*.csv files; unlink the rest
+  try {
+    var it = fs.listDirSync("/"), names = [], r;
+    while (!(r = it.next()).done) { if (r.value && r.value.indexOf(LOG_PREFIX) === 0 && r.value.indexOf(".csv") > 0) names.push(r.value); }
+    names.sort();                        // date-keyed names sort chronologically
+    while (names.length > keep) { try { fs.unlinkSync(names.shift()); } catch (e) {} }
+  } catch (e) {}
+}
+// ===== Paced streaming dump: reads a file in DUMP_CHUNK_BYTES slices, one console.log per
+// slice spaced DUMP_LINE_MS apart. Never a CPU burst, never the whole file in memory, never
+// a queue flood. Pauses when the screen sleeps (console only drains screen-on) and resumes
+// on wake. Triggered on-demand (tap a dedicated zone), NEVER at launch. =====
+var dumping = false, dumpState = null;
+function startDump(reason) {
+  if (dumping) { console.log("dump already running"); return; }
+  var it, names = [];
+  try { it = fs.listDirSync("/"); var r; while (!(r = it.next()).done) { if (r.value && r.value.indexOf(LOG_PREFIX) === 0 && r.value.indexOf(".csv") > 0) names.push(r.value); } } catch (e) {}
+  names.sort();
+  // One-time legacy salvage: pre-refactor files still live in fs; dump them too so we can
+  // recover the pre-refactor overnight traces cleanly (the old launch-dump truncated them).
+  var legacy = ["oneiro_p0.csv", "oneiro_prev.csv"];
+  for (var li = 0; li < legacy.length; li++) { try { if (fs.existsSync(legacy[li])) names.push(legacy[li]); } catch (e) {} }
+  if (!names.length) { console.log("=== ONEIRO NO LOGS ==="); return; }
+  dumping = true;
+  dumpState = { files: names, fi: 0, fd: 0, pos: 0, size: 0, idx: 0, totalIdx: 0, reason: reason };
+  logHeap("dump-start");
+  console.log("=== ONEIRO DUMP START (" + reason + ") files=" + names.length + " ===");
+  dumpNext();
+}
+function dumpNext() {
+  if (!dumping) return;
+  if (!display.on) {                     // screen off -> console doesn't drain; wait for wake
+    statusLbl.text = "dump paused"; setTimeout(dumpNext, 1000); return;
   }
-} catch (e) {}
-// (bedtime override + night schedule are restored at the end of the file, after the cue engine declares its state)
-function flush() { if (RETRIEVE) return; try { fs.writeFileSync(LOG, rows.join("\n"), "utf-8"); } catch (e) {} }
-// Chunked dump: print a few rows, then yield to the event loop (setTimeout) so
-// the responsiveness watchdog doesn't kill the face. 604 synchronous logs did.
-function dump(tag) {
-  // Pack many rows per line: the USB console throttles ~3 LINES/sec, so 604
-  // single-row lines take minutes, but ~20 packed lines drain in seconds.
-  var GROUP = 30;
-  console.log("=== ONEIRO LOG DUMP (" + tag + ") rows=" + rows.length + " ===");
-  for (var i = 0; i < rows.length; i += GROUP) {
-    console.log("#" + i + "#" + rows.slice(i, i + GROUP).join("|"));
+  try { display.poke(); } catch (e) {}   // keep the screen lit through the dump
+  var S = dumpState;
+  if (S.fd === 0) {                      // open next file
+    if (S.fi >= S.files.length) { finishDump(); return; }
+    try {
+      var name = S.files[S.fi];
+      S.size = fs.statSync(name).size;
+      S.fd = fs.openSync(name, "r");
+      S.pos = 0; S.idx = 0;
+      console.log("=== FILE " + name + " bytes=" + S.size + " ===");
+    } catch (e) { console.log("open err: " + e.message); S.fi++; S.fd = 0; setTimeout(dumpNext, DUMP_LINE_MS); return; }
   }
-  console.log("=== ONEIRO LOG END ===");
+  if (S.pos >= S.size) {                 // close finished file, advance
+    try { fs.closeSync(S.fd); } catch (e) {}
+    console.log("=== FILE END " + S.files[S.fi] + " read=" + S.pos + " ===");
+    S.fi++; S.fd = 0;
+    setTimeout(dumpNext, DUMP_LINE_MS); return;
+  }
+  // read ONE slice: length computed from statSync size, not trusting readSync's return value
+  var len = Math.min(DUMP_CHUNK_BYTES, S.size - S.pos);
+  var buf = new ArrayBuffer(len);
+  try { fs.readSync(S.fd, buf, 0, len, S.pos); } catch (e) { console.log("read err: " + e.message); S.pos = S.size; setTimeout(dumpNext, DUMP_LINE_MS); return; }
+  // bytes -> ascii text (CSV is ASCII), swap newlines for | so each slice fits on one console line
+  var b = new Uint8Array(buf), s = "";
+  for (var i = 0; i < len; i++) { var c = b[i]; s += (c === 10) ? "|" : (c === 13) ? "" : String.fromCharCode(c); }
+  console.log("#" + S.totalIdx + "#" + s);
+  S.pos += len; S.idx++; S.totalIdx++;
+  statusLbl.text = "dump " + S.totalIdx;
+  setTimeout(dumpNext, DUMP_LINE_MS);
+}
+function finishDump() {
+  console.log("=== ONEIRO DUMP END idx=" + (dumpState ? dumpState.totalIdx : 0) + " ===");
+  logHeap("dump-end");
+  dumping = false; dumpState = null;
+  statusLbl.text = (mode === "day") ? fmtDate(new Date()) : "logging " + samples;
 }
 // One accelerometer at night serves everything: stillness tracking, the cue heartbeat,
 // and the motion+battery log. (HR is walled off on Sense 2, so it's dropped entirely.)
@@ -141,16 +224,17 @@ function nightReading() {
   // --- CONTINUOUS training trace: log motion every ~minute through the whole sleep window (or an
   //     active schedule), off charger -- decoupled from the cue engine, so every night yields a full
   //     IMU-derived trace (peak + mean) to align against Fitbit cloud sleep stages. HR col=0 (dead on Sense 2). ---
-  if (!RETRIEVE) {
+  if (!RETRIEVE && !dumping) {                          // never write during a dump (keeps the trace stable while reading)
     if (peak > accMotionPeak) accMotionPeak = peak;
     accMotionSum += mean; accMotionN++;
     var doLog = (FAST || nightStartMs || inSleepWindow(new Date(now))) && (FAST || !isCharging());
     if (doLog && now - lastWriteMs >= WRITE_MS) {
       lastWriteMs = now;
       var mo = accMotionN ? accMotionSum / accMotionN : 0;
-      if (rows.length > 2000) rows.shift();             // safety cap (~33h at 1/min); daily pull keeps it small
-      rows.push([now, -(new Date().getTimezoneOffset()), 0, accMotionPeak.toFixed(2), battery.chargeLevel, mo.toFixed(3)].join(","));
-      samples++; accMotionPeak = 0; accMotionSum = 0; accMotionN = 0; flush();
+      // append one line to today's per-night file; flat memory, no in-memory buffer, no rewrite
+      var line = [now, -(new Date().getTimezoneOffset()), 0, accMotionPeak.toFixed(2), battery.chargeLevel, mo.toFixed(3), memory.js.used].join(",");
+      appendRow(logFileName(new Date(now)), line);
+      samples++; accMotionPeak = 0; accMotionSum = 0; accMotionN = 0;
     }
   }
 
@@ -167,8 +251,8 @@ function nightReading() {
       console.log("DAY-CUE pattern=" + DAY_CUE_PATTERN + " screenOff ts=" + now);
     }
     if ((FAST || inSleepWindow(new Date(now))) && (FAST || !isCharging()) && (now - lastStirMs >= ONSET_STILL_MS)) {
-      try { if (rows.length) fs.writeFileSync("oneiro_prev.csv", rows.join("\n"), "utf-8"); } catch (e) {}   // keep last night retrievable
-      rows = []; samples = 0; lastWriteMs = 0; restlessMs = 0; accMotionPeak = 0; accMotionSum = 0; accMotionN = 0;
+      // onset is a marker event; per-night files already segment the data, no file surgery needed
+      samples = 0; lastWriteMs = 0; restlessMs = 0; accMotionPeak = 0; accMotionSum = 0; accMotionN = 0;
       nightStartMs = now - ONSET_STILL_MS; cuedWindows = {}; saveState(); logEvent("onset");
       console.log("sleep onset detected, nightStart=" + nightStartMs);
     }
@@ -207,7 +291,11 @@ function setMode(m) {   // display/day-RC mode only; the sleep schedule is drive
   console.log("mode -> " + m);
 }
 rcDismiss.onclick = dismissRC;
-function applyMode() { setMode((FAST || forceNight || isNight(new Date())) ? "night" : "day"); }
+function effectiveNight(d) {             // force-day short-circuits the clock; manual night + clock still apply
+  if (forceDayUntil && Date.now() < forceDayUntil) return false;
+  return FAST || forceNight || isNight(d);
+}
+function applyMode() { setMode(effectiveNight(new Date()) ? "night" : "day"); }
 function toggleNight() {
   forceNight = !forceNight;
   releaseAt = forceNight ? nextWake() : 0;
@@ -230,22 +318,45 @@ function calStep() {
   console.log("CAL " + p);
   calIdx++;
 }
-// Hold (~1.5s) toggles night mode: the timer fires while the finger is still
-// down so the buzz tells you to let go. A short tap keeps its old action.
+// Force-day: a plain TAP on the night face kicks it back to the day face for 30 min, then the
+// clock takes over again. Side-steps the hold/face-switcher collision entirely. Display-only --
+// cues + logging keep running underneath. Expires on its own so a sleep-tap can't leave the
+// bright face up all night.
+var forceDayUntil = 0;
+function startForceDay() {
+  forceDayUntil = Date.now() + FORCE_DAY_MS;
+  saveState();
+  vibration.start("nudge");
+  console.log("force-day until " + forceDayUntil);
+  applyMode(); renderTime(new Date());
+}
+// Hold (~1.5s) toggles night mode (manual bedtime anchor). Short tap in day mode = RC; in night
+// mode = force-day. Tap handlers gated while a dump runs so screen-wake taps don't trigger RCs.
 let holdTimer = 0, holdFired = false;
 presetTap.onmousedown = function () {
-  if (CUE_TEST) return;
+  if (CUE_TEST || dumping) return;
   holdFired = false;
   holdTimer = setTimeout(function () { holdFired = true; toggleNight(); }, HOLD_MS);
 };
 presetTap.onmouseup = function () { if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; } };
 presetTap.onclick = function () {
+  if (dumping) return;                                      // taps during a dump are just keep-the-screen-lit
   if (CUE_TEST) { calStep(); return; }                      // test: tap steps through patterns to find the felt threshold
   if (holdFired) { holdFired = false; return; }            // this click ended a hold
-  if (mode === "night") { dump("tap"); return; }
+  if (mode === "night") { startForceDay(); return; }        // night face: tap = back to day (30 min)
   if (rcShowing) { dismissRC(); return; }
   showRC("tap");
 };
+// Dedicated dump zone: top of the day face (16x40 pixels, see index.view). Deliberately out of
+// the way so normal day-face taps don't trigger a 30-second data drain.
+try {
+  var dumpTap = document.getElementById("dumpTap");
+  if (dumpTap) dumpTap.onclick = function () {
+    if (dumping) return;
+    if (mode === "night") { startForceDay(); return; }       // night tap in the dump-zone strip still kicks to day
+    startDump("tap");
+  };
+} catch (e) {}
 
 var WINGS=["wingTL","wingTR","wingBL","wingBR"];
 function setChrome(night){
@@ -256,7 +367,7 @@ function setChrome(night){
 function renderTime(d){
   try {
     var H=d.getHours(); var ap=H<12?"am":"pm"; if(HOUR12) H=H%12||12;
-    var night = FAST || forceNight || isNight(d);
+    var night = effectiveNight(d);
     setChrome(night);
     if(night){ aodTime.text = (HOUR12?H:pad(H))+":"+pad(d.getMinutes())+(HOUR12?(" "+ap):""); return; }
     var ms=pad(d.getMinutes()); var hs=HOUR12?(""+H):pad(H);
@@ -287,8 +398,9 @@ clock.granularity = "minutes";
 clock.ontick = function (evt) {
   var d = evt.date;
   if (forceNight && Date.now() >= releaseAt) { forceNight = false; saveState(); }  // absolute wake deadline
+  if (forceDayUntil && Date.now() >= forceDayUntil) { forceDayUntil = 0; saveState(); }  // force-day expires -> clock resumes
   renderTime(d);
-  setMode((FAST || forceNight || isNight(d)) ? "night" : "day");
+  setMode(effectiveNight(d) ? "night" : "day");
   if (mode === "day") {
     statusLbl.text = rcShowing ? "- reality check -" : fmtDate(d);   // date, not the next-RC countdown
     presetLbl.text = "cues: " + lastNightCues;           // cues fired last night (fits the label buffer now)
@@ -301,22 +413,24 @@ clock.ontick = function (evt) {
 
 lastNightCues = countRecentCues();
 applyLayout();
-if (rows.length > 0) dump("launch");
-try {   // also dump oneiro_prev.csv: onset rolls the pre-onset rows there, so a relaunch can still recover them
-  var pv = fs.readFileSync("oneiro_prev.csv", "utf-8").split("\n").filter(function (l) { return l.length; });
-  if (pv.length) {
-    console.log("=== ONEIRO PREV DUMP rows=" + pv.length + " ===");
-    for (var pi = 0; pi < pv.length; pi += 30) console.log("#" + pi + "#" + pv.slice(pi, pi + 30).join("|"));
-    console.log("=== ONEIRO PREV END ===");
-  }
-} catch (e) {}
-try {   // dump the cue-event history so "did it buzz?" is answerable via a relaunch (no reinstall)
+pruneOldLogs(LOG_KEEP);                  // cap on-watch storage at last N nights
+// NO launch dumps -- big launch-time console bursts are what crashed us. Tap the top of the
+// face in day mode to start a paced streaming dump on demand. Events are small + bounded (<=150
+// lines by logEvent's own trim) so one quick print at launch stays well under the queue limit.
+try {
   var ev = fs.readFileSync(EVENTS, "utf-8").split("\n").filter(function (l) { return l.length; });
   console.log("=== ONEIRO EVENTS n=" + ev.length + " ===");
   for (var ei = 0; ei < ev.length; ei++) console.log("EV " + ev[ei]);
   console.log("=== EVENTS END ===");
-} catch (e) { console.log("=== ONEIRO EVENTS n=0 (none) ==="); }
-console.log("Oneiro unified start. TEST=" + TEST + " restored=" + rows.length);
+} catch (e) { console.log("=== ONEIRO EVENTS n=0 ==="); }
+// List what per-night files exist on-watch so a morning pull knows what's recoverable
+try {
+  var it2 = fs.listDirSync("/"), r2, logs = [];
+  while (!(r2 = it2.next()).done) { if (r2.value && r2.value.indexOf(LOG_PREFIX) === 0) { try { logs.push(r2.value + ":" + fs.statSync(r2.value).size); } catch (e) {} } }
+  logs.sort(); console.log("ONEIRO FILES " + logs.join(" "));
+} catch (e) {}
+logHeap("launch");
+console.log("Oneiro unified start. TEST=" + TEST + " SYNTH=" + SYNTH);
 
 // ===== Night cue engine: escalating gentle haptic, auto-fired in REM windows =====
 // Driven by nightReading() (the single night accelerometer) — the only callback that runs
@@ -388,7 +502,28 @@ function autoCueCheck(now) {
 (function () {
   var st = parseState();
   if (st.releaseAt && Date.now() < st.releaseAt) { forceNight = true; releaseAt = st.releaseAt; }
+  if (st.forceDayUntil && Date.now() < st.forceDayUntil) forceDayUntil = st.forceDayUntil;
   if (st.nightStartMs && Date.now() - st.nightStartMs < 14 * 3600000) { nightStartMs = st.nightStartMs; cuedWindows = st.cuedWindows || {}; console.log("restored night schedule"); }
 })();
 if (FAST) { nightStartMs = 0; cuedWindows = {}; }     // TEST: clear schedule so stillness-onset must detect it
+if (SYNTH) {                                           // SYNTH test: seed ~800 rows through the real appendRow path, paced in setTimeout batches
+  (function () {
+    var seeded = 0, TOTAL = 800, BATCH_N = 20, name = "on_SYNTH.csv";
+    try { if (fs.existsSync(name)) fs.unlinkSync(name); } catch (e) {}
+    console.log("SYNTH seed start -> " + name + " target=" + TOTAL);
+    function step() {
+      var base = Date.now() - (TOTAL - seeded) * 60000;
+      for (var i = 0; i < BATCH_N && seeded < TOTAL; i++) {
+        var ts = base + i * 60000;
+        appendRow(name, [ts, -(new Date().getTimezoneOffset()), 0, "0.50", 90, "0.100", memory.js.used].join(","));
+        seeded++;
+      }
+      if (seeded >= TOTAL) {
+        try { console.log("SYNTH seed done n=" + seeded + " bytes=" + fs.statSync(name).size); } catch (e) {}
+        logHeap("synth-done");
+      } else { setTimeout(step, 60); }
+    }
+    setTimeout(step, 500);                            // give launch time to settle before seeding
+  })();
+}
 startAccel();                                          // always-on accelerometer: onset detection runs from launch
